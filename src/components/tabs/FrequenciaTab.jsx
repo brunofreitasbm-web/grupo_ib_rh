@@ -8,13 +8,26 @@ import { mapInternFromDb, mapRecordFromDb, mapUnitFromDb, downloadNameForDataUrl
 import { startOfWeek, formatDistance, formatDate, formatTime } from '../../utils/helpers';
 import { BRANDING } from '../../config/branding';
 
+const toDateKey = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseDateKey = (k) => {
+  const [y, m, d] = k.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
 export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
   const [interns, setInterns] = useState([]);
   const [records, setRecords] = useState([]);
   const [units, setUnits] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const [viewMode, setViewMode] = useState('table'); // 'table' | 'timeline'
+  const [viewMode, setViewMode] = useState('table'); // 'table' | 'timeline' | 'grade'
+  const [gridScope, setGridScope] = useState('month'); // 'month' | 'week' (só na grade)
+  const [weekStartStr, setWeekStartStr] = useState(() => toDateKey(startOfWeek()));
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  }); // 'YYYY-MM'
   const [selectedRecordPhoto, setSelectedRecordPhoto] = useState(null);
   // Foto de cadastro (3x4) só é buscada quando o modal de comparação abre.
   const modalInternPhotos = useInternPhotos(selectedRecordPhoto ? [selectedRecordPhoto.internId] : []);
@@ -57,6 +70,21 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
     maxWeeklyHours: 30,
   };
 
+  // Intervalo carregado: semana (só na grade semanal) ou mês selecionado.
+  const rangeIsWeek = viewMode === 'grade' && gridScope === 'week';
+  const range = useMemo(() => {
+    if (rangeIsWeek) {
+      const ws = parseDateKey(weekStartStr);
+      const we = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + 7);
+      return { start: ws.toISOString(), end: we.toISOString() };
+    }
+    const [y, m] = selectedMonth.split('-').map(Number);
+    return {
+      start: new Date(y, m - 1, 1).toISOString(),
+      end: new Date(y, m, 1).toISOString(),
+    };
+  }, [rangeIsWeek, weekStartStr, selectedMonth]);
+
   const fetchData = useCallback(async () => {
     try {
       const { data: internsData } = await supabase
@@ -69,11 +97,25 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
         .select('*')
         .order('name', { ascending: true });
 
-      const { data: recordsData } = await supabase
-        .from('records')
-        .select('id, intern_id, intern_name, action, justification, timestamp, is_manual, justification_doc, geo, days_away, created_at')
-        .order('timestamp', { ascending: false })
-        .limit(250); // limit to recent records for speed
+      // Mês inteiro (hora local), paginado: o PostgREST limita cada consulta a 1000 linhas.
+      const monthStart = range.start;
+      const monthEnd = range.end;
+      const PAGE = 1000;
+      const MAX_PAGES = 20;
+      let recordsData = [];
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const { data: chunk, error } = await supabase
+          .from('records')
+          .select('id, intern_id, intern_name, action, justification, timestamp, is_manual, justification_doc, geo, days_away, created_at')
+          .gte('timestamp', monthStart)
+          .lt('timestamp', monthEnd)
+          .order('timestamp', { ascending: false })
+          .order('id', { ascending: false })
+          .range(page * PAGE, page * PAGE + PAGE - 1);
+        if (error) throw error;
+        recordsData = recordsData.concat(chunk || []);
+        if (!chunk || chunk.length < PAGE) break;
+      }
 
       if (internsData) setInterns(internsData.map(mapInternFromDb).filter(i => !restrictedUnitIds.includes(i.unitId)));
       if (unitsData) setUnits(unitsData.map(mapUnitFromDb).filter(u => !restrictedUnitIds.includes(u.id)));
@@ -83,7 +125,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
     } finally {
       setLoading(false);
     }
-  }, [restrictedUnitIds]);
+  }, [restrictedUnitIds, range]);
 
   useEffect(() => {
     const onRealtimeChange = createDebounced(() => fetchData());
@@ -179,7 +221,8 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
       if (hrs <= 0) return;
       const dayStart = new Date(g.day);
       dayStart.setHours(0, 0, 0, 0);
-      if (!per[g.name]) per[g.name] = { today: 0, week: 0 };
+      if (!per[g.name]) per[g.name] = { today: 0, week: 0, month: 0 };
+      per[g.name].month += hrs;
       if (dayStart.getTime() === todayStart.getTime()) per[g.name].today += hrs;
       if (dayStart >= wStart) per[g.name].week += hrs;
     });
@@ -188,18 +231,84 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
       name: i.name,
       today: per[i.name]?.today || 0,
       week: per[i.name]?.week || 0,
+      month: per[i.name]?.month || 0,
     }));
     
     if (filterUnit === 'all') {
       Object.keys(per).forEach((name) => {
         if (!rows.find((r) => r.name === name)) {
-          rows.push({ name, today: per[name].today, week: per[name].week, removed: true });
+          rows.push({ name, today: per[name].today, week: per[name].week, month: per[name].month, removed: true });
         }
       });
     }
     rows.sort((a, b) => b.week - a.week);
     return rows;
   }, [records, interns, filterUnit]);
+
+  // Grade: estagiários x dias (semana ou mês), com horas trabalhadas por dia.
+  const gridData = useMemo(() => {
+    let days = [];
+    if (rangeIsWeek) {
+      const ws = parseDateKey(weekStartStr);
+      days = Array.from({ length: 7 }, (_, i) => new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + i));
+    } else {
+      const [y, m] = selectedMonth.split('-').map(Number);
+      const count = new Date(y, m, 0).getDate();
+      days = Array.from({ length: count }, (_, i) => new Date(y, m - 1, i + 1));
+    }
+
+    const visibleInterns = interns.filter((i) => filterUnit === 'all' || i.unitId === filterUnit);
+    const visibleIds = new Set(visibleInterns.map((i) => i.id));
+    const rowsById = new Map();
+    visibleInterns.forEach((i) => rowsById.set(i.id, { id: i.id, name: i.name, events: {} }));
+
+    records.forEach((r) => {
+      if (!r.timestamp) return;
+      const matchesUnit = filterUnit === 'all'
+        || r.geo?.unitId === filterUnit
+        || (!r.geo?.unitId && visibleIds.has(r.internId));
+      if (!matchesUnit) return;
+      let row = rowsById.get(r.internId);
+      if (!row) {
+        if (filterUnit !== 'all') return;
+        row = { id: r.internId, name: r.internName, removed: true, events: {} };
+        rowsById.set(r.internId, row);
+      }
+      const d = new Date(r.timestamp);
+      const key = toDateKey(d);
+      (row.events[key] = row.events[key] || []).push({ action: r.action, time: d.getTime() });
+    });
+
+    const rows = Array.from(rowsById.values()).map((row) => {
+      const cells = {};
+      let total = 0;
+      Object.entries(row.events).forEach(([key, evs]) => {
+        evs.sort((a, b) => a.time - b.time);
+        let ms = 0;
+        let open = null;
+        let first = null;
+        let last = null;
+        let occ = false;
+        evs.forEach((e) => {
+          if (e.action === 'entrada') {
+            if (open === null) open = e.time;
+            if (first === null) first = e.time;
+          } else if (e.action === 'saida') {
+            if (open !== null) { ms += e.time - open; open = null; }
+            last = e.time;
+          } else if (e.action === 'ocorrencia') {
+            occ = true;
+          }
+        });
+        const hours = ms / 3600000;
+        total += hours;
+        cells[key] = { hours, first, last, occ, pending: open !== null };
+      });
+      return { ...row, cells, total };
+    });
+    rows.sort((a, b) => (a.removed ? 1 : 0) - (b.removed ? 1 : 0) || a.name.localeCompare(b.name, 'pt-BR'));
+    return { days, rows };
+  }, [records, interns, filterUnit, rangeIsWeek, weekStartStr, selectedMonth]);
 
   const handleExportCSV = () => {
     const headers = 'Data,Hora,Estagiário,Unidade,Movimentação,Distância (km),Justificativa\n';
@@ -241,6 +350,30 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
     );
   }
 
+  const shiftWeek = (delta) => {
+    const ws = parseDateKey(weekStartStr);
+    setWeekStartStr(toDateKey(new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + delta * 7)));
+  };
+  const weekLabel = (() => {
+    const ws = parseDateKey(weekStartStr);
+    const we = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + 6);
+    const f = (d) => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+    return `${f(ws)} a ${f(we)}/${we.getFullYear()}`;
+  })();
+  const rangeLabel = rangeIsWeek ? `a semana ${weekLabel}` : null;
+  const fmtHM = (ms) => new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  const shiftMonth = (delta) => {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  };
+  const monthLabel = (() => {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    const label = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  })();
+
   const renderHoursSummary = () => (
     <div className="bg-white rounded-xl shadow-md overflow-hidden">
       <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
@@ -259,6 +392,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
                 <th className="p-4 font-medium">Estagiário</th>
                 <th className="p-4 font-medium">Hoje</th>
                 <th className="p-4 font-medium">Esta semana</th>
+                {!rangeIsWeek && <th className="p-4 font-medium">{monthLabel}</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
@@ -278,6 +412,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
                       {(row.week ?? 0).toFixed(1)}h / {LABOR.maxWeeklyHours}h
                       {overWeek && <AlertTriangle size={12} className="inline mb-0.5 ml-1" />}
                     </td>
+                    {!rangeIsWeek && <td className="p-4 text-sm font-semibold text-gray-700">{(row.month ?? 0).toFixed(1)}h</td>}
                   </tr>
                 );
               })}
@@ -300,7 +435,37 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
               <span className="text-xs font-normal text-gray-500">• {unitName(filterUnit)}</span>
             )}
           </h2>
-          <div className="flex gap-2 items-center ml-auto">
+          <div className="flex gap-2 items-center ml-auto flex-wrap">
+            {/* Seletor de mês */}
+            {viewMode === 'grade' && (
+              <div className="flex items-center bg-slate-200/70 p-0.5 rounded-lg border border-slate-300/40">
+                {[['week', 'Semana'], ['month', 'Mês']].map(([k, label]) => (
+                  <button key={k} type="button" onClick={() => setGridScope(k)}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-all ${
+                      gridScope === k ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+                    }`}>{label}</button>
+                ))}
+              </div>
+            )}
+            {rangeIsWeek ? (
+              <div className="flex items-center gap-1 mr-2">
+                <button type="button" onClick={() => shiftWeek(-1)} aria-label="Semana anterior"
+                  className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100">&lsaquo;</button>
+                <span className="px-2 py-1 text-xs rounded-md border border-slate-300 bg-white">{weekLabel}</span>
+                <button type="button" onClick={() => shiftWeek(1)} aria-label="Próxima semana"
+                  className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100">&rsaquo;</button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 mr-2">
+                <button type="button" onClick={() => shiftMonth(-1)} aria-label="Mês anterior"
+                  className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100">&lsaquo;</button>
+                <input type="month" value={selectedMonth} aria-label="Mês de referência"
+                  onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
+                  className="px-2 py-1 text-xs rounded-md border border-slate-300 bg-white" />
+                <button type="button" onClick={() => shiftMonth(1)} aria-label="Próximo mês"
+                  className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100">&rsaquo;</button>
+              </div>
+            )}
             {/* Visualizer Toggle */}
             <div className="flex items-center bg-slate-200/70 p-0.5 rounded-lg border border-slate-300/40 mr-2">
               <button
@@ -321,6 +486,15 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
               >
                 Timeline
               </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('grade')}
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-all ${
+                  viewMode === 'grade' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Grade
+              </button>
             </div>
 
             <button
@@ -335,8 +509,64 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
           </div>
         </div>
 
-        {filteredRecords.length === 0 ? (
-          <div className="p-8 text-center text-gray-500">Nenhum registro de frequência encontrado.</div>
+        {viewMode === 'grade' ? (
+          gridData.rows.length === 0 ? (
+            <div className="p-8 text-center text-gray-500">Nenhum estagiário para exibir.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="border-collapse text-xs w-full">
+                <thead>
+                  <tr className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                    <th className="p-2 text-left font-semibold sticky left-0 bg-gray-50 z-10 min-w-[160px]">Estagiário</th>
+                    {gridData.days.map((d) => {
+                      const weekend = d.getDay() === 0 || d.getDay() === 6;
+                      return (
+                        <th key={toDateKey(d)} className={`p-1 text-center font-semibold ${rangeIsWeek ? 'min-w-[90px]' : 'min-w-[44px]'} ${weekend ? 'bg-gray-100 text-gray-400' : ''}`}>
+                          <div>{String(d.getDate()).padStart(2, '0')}</div>
+                          <div className="text-[10px] font-normal">{d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')}</div>
+                        </th>
+                      );
+                    })}
+                    <th className="p-2 text-center font-semibold">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-200">
+                  {gridData.rows.map((row) => (
+                    <tr key={row.id} className="hover:bg-gray-50">
+                      <td className="p-2 font-medium text-gray-800 sticky left-0 bg-white z-10 whitespace-nowrap">
+                        {row.name}
+                        {row.removed && <span className="ml-2 text-[10px] bg-gray-200 text-gray-500 px-1.5 py-0.5 rounded">removido</span>}
+                      </td>
+                      {gridData.days.map((d) => {
+                        const c = row.cells[toDateKey(d)];
+                        const weekend = d.getDay() === 0 || d.getDay() === 6;
+                        const over = c && c.hours > LABOR.maxDailyHours;
+                        return (
+                          <td key={toDateKey(d)}
+                            title={c ? `${c.first ? fmtHM(c.first) : '--'} às ${c.last ? fmtHM(c.last) : '--'}` : ''}
+                            className={`p-1 text-center align-middle ${weekend ? 'bg-gray-50' : ''} ${over ? 'text-red-600 font-semibold' : 'text-gray-700'}`}>
+                            {c ? (
+                              <>
+                                {c.hours > 0 ? <div>{c.hours.toFixed(1)}h</div> : (c.pending ? <div className="text-amber-600">aberto</div> : null)}
+                                {rangeIsWeek && c.first && (
+                                  <div className="text-[10px] text-gray-400">{fmtHM(c.first)}{c.last ? `–${fmtHM(c.last)}` : ''}</div>
+                                )}
+                                {c.occ && <div className="text-[10px] text-orange-600 font-semibold">OC</div>}
+                              </>
+                            ) : <span className="text-gray-300">·</span>}
+                          </td>
+                        );
+                      })}
+                      <td className="p-2 text-center font-semibold text-gray-800">{row.total.toFixed(1)}h</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="p-3 text-[11px] text-gray-500">Horas por dia (entrada até saída). Passe o mouse na célula para ver o horário. OC = ocorrência. Vermelho = acima de {LABOR.maxDailyHours}h/dia.</p>
+            </div>
+          )
+        ) : filteredRecords.length === 0 ? (
+          <div className="p-8 text-center text-gray-500">Nenhum registro de frequência encontrado em {rangeIsWeek ? weekLabel : monthLabel}.</div>
         ) : viewMode === 'table' ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
