@@ -21,7 +21,7 @@ export function formatOpeningHours(hours) {
 
 // Dois turnos de alocação, iguais todos os dias: Manhã 12h–18h e Tarde 18h–22h.
 // Cada turno é alocado separadamente na escala.
-const SHIFT_WINDOWS = {
+export const SHIFT_WINDOWS = {
   'Manhã': { start: 12, end: 18 },
   'Tarde': { start: 18, end: 22 },
 };
