@@ -15,6 +15,10 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
   const [loading, setLoading] = useState(true);
 
   const [viewMode, setViewMode] = useState('table'); // 'table' | 'timeline'
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  }); // 'YYYY-MM'
   const [selectedRecordPhoto, setSelectedRecordPhoto] = useState(null);
   // Foto de cadastro (3x4) só é buscada quando o modal de comparação abre.
   const modalInternPhotos = useInternPhotos(selectedRecordPhoto ? [selectedRecordPhoto.internId] : []);
@@ -69,11 +73,26 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
         .select('*')
         .order('name', { ascending: true });
 
-      const { data: recordsData } = await supabase
-        .from('records')
-        .select('id, intern_id, intern_name, action, justification, timestamp, is_manual, justification_doc, geo, days_away, created_at')
-        .order('timestamp', { ascending: false })
-        .limit(250); // limit to recent records for speed
+      // Mês inteiro (hora local), paginado: o PostgREST limita cada consulta a 1000 linhas.
+      const [selYear, selMonth] = selectedMonth.split('-').map(Number);
+      const monthStart = new Date(selYear, selMonth - 1, 1).toISOString();
+      const monthEnd = new Date(selYear, selMonth, 1).toISOString();
+      const PAGE = 1000;
+      const MAX_PAGES = 20;
+      let recordsData = [];
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const { data: chunk, error } = await supabase
+          .from('records')
+          .select('id, intern_id, intern_name, action, justification, timestamp, is_manual, justification_doc, geo, days_away, created_at')
+          .gte('timestamp', monthStart)
+          .lt('timestamp', monthEnd)
+          .order('timestamp', { ascending: false })
+          .order('id', { ascending: false })
+          .range(page * PAGE, page * PAGE + PAGE - 1);
+        if (error) throw error;
+        recordsData = recordsData.concat(chunk || []);
+        if (!chunk || chunk.length < PAGE) break;
+      }
 
       if (internsData) setInterns(internsData.map(mapInternFromDb).filter(i => !restrictedUnitIds.includes(i.unitId)));
       if (unitsData) setUnits(unitsData.map(mapUnitFromDb).filter(u => !restrictedUnitIds.includes(u.id)));
@@ -83,7 +102,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
     } finally {
       setLoading(false);
     }
-  }, [restrictedUnitIds]);
+  }, [restrictedUnitIds, selectedMonth]);
 
   useEffect(() => {
     const onRealtimeChange = createDebounced(() => fetchData());
@@ -179,7 +198,8 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
       if (hrs <= 0) return;
       const dayStart = new Date(g.day);
       dayStart.setHours(0, 0, 0, 0);
-      if (!per[g.name]) per[g.name] = { today: 0, week: 0 };
+      if (!per[g.name]) per[g.name] = { today: 0, week: 0, month: 0 };
+      per[g.name].month += hrs;
       if (dayStart.getTime() === todayStart.getTime()) per[g.name].today += hrs;
       if (dayStart >= wStart) per[g.name].week += hrs;
     });
@@ -188,12 +208,13 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
       name: i.name,
       today: per[i.name]?.today || 0,
       week: per[i.name]?.week || 0,
+      month: per[i.name]?.month || 0,
     }));
     
     if (filterUnit === 'all') {
       Object.keys(per).forEach((name) => {
         if (!rows.find((r) => r.name === name)) {
-          rows.push({ name, today: per[name].today, week: per[name].week, removed: true });
+          rows.push({ name, today: per[name].today, week: per[name].week, month: per[name].month, removed: true });
         }
       });
     }
@@ -241,6 +262,17 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
     );
   }
 
+  const shiftMonth = (delta) => {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  };
+  const monthLabel = (() => {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    const label = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  })();
+
   const renderHoursSummary = () => (
     <div className="bg-white rounded-xl shadow-md overflow-hidden">
       <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
@@ -259,6 +291,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
                 <th className="p-4 font-medium">Estagiário</th>
                 <th className="p-4 font-medium">Hoje</th>
                 <th className="p-4 font-medium">Esta semana</th>
+                <th className="p-4 font-medium">{monthLabel}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
@@ -278,6 +311,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
                       {(row.week ?? 0).toFixed(1)}h / {LABOR.maxWeeklyHours}h
                       {overWeek && <AlertTriangle size={12} className="inline mb-0.5 ml-1" />}
                     </td>
+                    <td className="p-4 text-sm font-semibold text-gray-700">{(row.month ?? 0).toFixed(1)}h</td>
                   </tr>
                 );
               })}
@@ -300,7 +334,17 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
               <span className="text-xs font-normal text-gray-500">• {unitName(filterUnit)}</span>
             )}
           </h2>
-          <div className="flex gap-2 items-center ml-auto">
+          <div className="flex gap-2 items-center ml-auto flex-wrap">
+            {/* Seletor de mês */}
+            <div className="flex items-center gap-1 mr-2">
+              <button type="button" onClick={() => shiftMonth(-1)} aria-label="Mês anterior"
+                className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100">&lsaquo;</button>
+              <input type="month" value={selectedMonth} aria-label="Mês de referência"
+                onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
+                className="px-2 py-1 text-xs rounded-md border border-slate-300 bg-white" />
+              <button type="button" onClick={() => shiftMonth(1)} aria-label="Próximo mês"
+                className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100">&rsaquo;</button>
+            </div>
             {/* Visualizer Toggle */}
             <div className="flex items-center bg-slate-200/70 p-0.5 rounded-lg border border-slate-300/40 mr-2">
               <button
@@ -336,7 +380,7 @@ export default function FrequenciaTab({ filterUnit, restrictedUnitIds = [] }) {
         </div>
 
         {filteredRecords.length === 0 ? (
-          <div className="p-8 text-center text-gray-500">Nenhum registro de frequência encontrado.</div>
+          <div className="p-8 text-center text-gray-500">Nenhum registro de frequência encontrado em {monthLabel}.</div>
         ) : viewMode === 'table' ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
