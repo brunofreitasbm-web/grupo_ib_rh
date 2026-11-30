@@ -404,6 +404,14 @@ export const getFriendlyDbErrorMessage = (err) => {
     return 'Este cadastro já existe nos registros. Verifique se as informações já não foram cadastradas anteriormente.';
   }
 
+  const isForeignKeyViolation = err?.code === '23503' || /violates foreign key constraint/i.test(rawMessage);
+  if (isForeignKeyViolation && /update or delete on table/i.test(rawMessage)) {
+    if (/table "employees"/i.test(rawMessage) && /employee_time_(records|adjustments)/i.test(rawMessage)) {
+      return 'Não é possível excluir este funcionário porque ele já possui registros de ponto, que são imutáveis por exigência legal (Portaria MTP 671/2021). Use o Desligamento para encerrar o vínculo.';
+    }
+    return 'Não é possível excluir este registro porque ele está vinculado a outros dados do sistema. Encerre ou inative o cadastro em vez de excluí-lo.';
+  }
+
   return rawMessage;
 };
 
