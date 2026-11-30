@@ -5,8 +5,10 @@ import { supabase } from '../../supabase';
 import { createDebounced, isAuditRecordEvent } from '../../utils/debounce';
 import { mapInternFromDb, mapRecordFromDb, mapUnitFromDb, INTERN_SELECT_FIELDS, mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS, mapProfessionalPresenceFromDb, PROFESSIONAL_PRESENCE_SELECT_FIELDS } from '../../utils/mappings';
 import { BRANDING } from '../../config/branding';
-import { dailyPayRate, absenceDeduction, payAfterAbsences, sundayBonus, autoAbsenceDates, occurrenceCoveredDates, dateKeyBelem } from '../../utils/cltCalculations';
-import { pairPresenceRecords, calculateProfessionalProduction } from '../../utils/hoursCalculations';
+import { dailyPayRate, absenceDeduction, payAfterAbsences, autoAbsenceDates, occurrenceCoveredDates, dateKeyBelem } from '../../utils/cltCalculations';
+import { calculateProfessionalProduction } from '../../utils/hoursCalculations';
+import { internPunctualityOccurrences, punctualityDeduction, INTERN_TOLERANCE_MINUTES } from '../../utils/internPunctuality';
+import { internShift } from '../../config/shoppingHours';
 import PublicPayrollUploadModal from '../PublicPayrollUploadModal';
 import PayrollPdfViewerModal from '../PayrollPdfViewerModal';
 import { toast } from 'sonner';
@@ -20,6 +22,8 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
   // Dias escalados no mês por estagiário: { [internId]: ['AAAA-MM-DD', ...] }.
   // Sem escala cadastrada, vale a regra antiga (todo dia do calendário).
   const [scheduleByIntern, setScheduleByIntern] = useState({});
+  // Turnos escalados por estagiário e dia: { [internId]: { 'AAAA-MM-DD': ['Manhã','Tarde'] } }.
+  const [scheduleShiftsByIntern, setScheduleShiftsByIntern] = useState({});
   const [units, setUnits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterFinanceMonth, setFilterFinanceMonth] = useState(new Date().toISOString().substring(0, 7));
@@ -129,18 +133,22 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
       // sem escala, a falta automática segue a regra antiga.
       const { data: scheduleData, error: scheduleErr } = await supabase
         .from('intern_schedule_entries')
-        .select('intern_id, work_date')
+        .select('intern_id, work_date, shift')
         .gte('work_date', `${filterFinanceMonth}-01`)
         .lt('work_date', `${nextMonth}-01`);
       const schedMap = {};
+      const shiftMap = {};
       if (!scheduleErr) {
         // Um dia pode ter 2 linhas (manhã e tarde): conta o dia uma vez só.
         for (const r of scheduleData || []) {
           const days = (schedMap[r.intern_id] ||= []);
           if (!days.includes(r.work_date)) days.push(r.work_date);
+          const byDate = (shiftMap[r.intern_id] ||= {});
+          (byDate[r.work_date] ||= []).push(r.shift);
         }
       }
       setScheduleByIntern(schedMap);
+      setScheduleShiftsByIntern(shiftMap);
 
       if (internsData) setInterns(internsData.map(mapInternFromDb).filter(i => !restrictedUnitIds.includes(i.unitId)));
       if (unitsData) setUnits(unitsData.map(mapUnitFromDb).filter(u => !restrictedUnitIds.includes(u.id)));
@@ -302,21 +310,19 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
       const deductionValue = absenceDeduction(allowance, deductibleDays);
       const paymentAfterAbsences = payAfterAbsences(allowance, deductibleDays);
 
-      // Adicional de domingo: uma diária extra (bolsa/30) por domingo com
-      // presença registrada (ponto de entrada) no mês, reaproveitando o
-      // mesmo pareamento entrada/saída usado no módulo de horas.
-      const internPresenceRecords = records.filter(r => {
-        if (r.internId !== intern.id) return false;
-        if (!r.timestamp) return false;
-        const dateStr = typeof r.timestamp === 'string' ? r.timestamp : new Date(r.timestamp).toISOString();
-        return dateStr.substring(0, 7) === monthKey;
+      // Atraso/saída antecipada acima de 15 min por marcação (sem compensação),
+      // fora domingos. Desconto proporcional às horas esperadas do dia.
+      const internAllRecords = records.filter(r => r.internId === intern.id);
+      const punctuality = internPunctualityOccurrences({
+        monthKey,
+        records: internAllRecords,
+        unitId: intern.unitId,
+        shiftsByDate: scheduleShiftsByIntern[intern.id] || {},
+        defaultShift: internShift(intern),
+        coveredDates,
       });
-      const presenceDays = pairPresenceRecords(internPresenceRecords, { keyOf: (r) => r.internId });
-      const sundaysWorked = presenceDays.filter(
-        (d) => d.day.getDay() === 0 && d.events.some((e) => e.action === 'entrada')
-      ).length;
-      const sundayBonusValue = sundayBonus(allowance, sundaysWorked);
-      const finalPayment = paymentAfterAbsences + sundayBonusValue;
+      const lateDeductionValue = punctualityDeduction(allowance, punctuality);
+      const finalPayment = Math.max(0, paymentAfterAbsences - lateDeductionValue);
 
       return {
         intern,
@@ -328,12 +334,12 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
         dailyValue,
         deductionValue,
         occurrenceDetails,
-        sundaysWorked,
-        sundayBonusValue,
+        punctuality,
+        lateDeductionValue,
         finalPayment
       };
     });
-  }, [filteredInterns, records, monthKey, scheduleByIntern]);
+  }, [filteredInterns, records, monthKey, scheduleByIntern, scheduleShiftsByIntern]);
 
   const filteredPayrolls = useMemo(() => {
     return payrolls.filter(p => {
@@ -429,13 +435,12 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
             <th style="padding:8px;text-align:center;">Conta (CC)</th>
             <th style="padding:8px;text-align:left;">Chave Pix</th>
             <th style="padding:8px;text-align:center;">Faltas / Desconto (1/30)</th>
-            <th style="padding:8px;text-align:center;">Domingos / Adicional</th>
             <th style="padding:8px;text-align:right;">Valor Final Devido</th>
           </tr>
         </thead>
         <tbody>
           ${calculatedInterns.length === 0 ? `
-            <tr><td colspan="9" style="padding:20px;text-align:center;color:#94a3b8;">Nenhum estagiário listado no período.</td></tr>
+            <tr><td colspan="8" style="padding:20px;text-align:center;color:#94a3b8;">Nenhum estagiário listado no período.</td></tr>
           ` : calculatedInterns.map((item, idx) => `
             <tr style="border-bottom:1px solid #e2e8f0;background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
               <td style="padding:8px;font-weight:bold;color:#0f172a;">${esc(item.intern.name)}</td>
@@ -444,15 +449,14 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
               <td style="padding:8px;text-align:center;color:#475569;">${esc(item.intern.bankAgency) || '—'}</td>
               <td style="padding:8px;text-align:center;color:#475569;">${esc(item.intern.bankAccount) || '—'}</td>
               <td style="padding:8px;color:#475569;word-break:break-all;">${esc(item.intern.pixKey) || '—'}</td>
-              <td style="padding:8px;text-align:center;color:#b91c1c;">${item.deductibleDays > 0 ? `${item.deductibleDays}d • - ${fmtBRL(item.deductionValue)}` : '—'}</td>
-              <td style="padding:8px;text-align:center;color:#047857;">${item.sundaysWorked > 0 ? `${item.sundaysWorked}d • + ${fmtBRL(item.sundayBonusValue)}` : '—'}</td>
+              <td style="padding:8px;text-align:center;color:#b91c1c;">${(item.deductibleDays > 0 || item.lateDeductionValue > 0) ? `${item.deductibleDays}d • - ${fmtBRL(item.deductionValue + item.lateDeductionValue)}` : '—'}</td>
               <td style="padding:8px;text-align:right;font-weight:bold;color:#0f172a;font-size:12px;">${fmtBRL(item.finalPayment)}</td>
             </tr>
           `).join('')}
         </tbody>
         <tfoot>
           <tr style="background:#e2e8f0;font-weight:bold;border-top:2px solid #94a3b8;">
-            <td colspan="8" style="padding:10px;text-align:right;text-transform:uppercase;font-size:11px;color:#1e293b;">TOTAL GERAL A PAGAR:</td>
+            <td colspan="7" style="padding:10px;text-align:right;text-transform:uppercase;font-size:11px;color:#1e293b;">TOTAL GERAL A PAGAR:</td>
             <td style="padding:10px;text-align:right;font-size:13px;color:#134e4a;">${fmtBRL(totalPayrollValue)}</td>
           </tr>
         </tfoot>
@@ -690,7 +694,7 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 text-xs text-slate-700 flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
                 <p><strong>Período de Referência:</strong> {month.toString().padStart(2, '0')}/{year} • <strong>Base de cálculo:</strong> bolsa declarada ÷ 30 dias = valor do dia.</p>
-                <p className="mt-1 text-slate-500"><strong>Regra de Negócio:</strong> Atestados Médicos (com comprovante) abonam faltas e não possuem desconto. Dia sem nenhuma batida (entrada ou saída) é falta automática e, como cada ausência não justificada, desconta 1/30 da bolsa declarada. Hoje não entra na conta. Cada domingo com presença registrada soma 1/30 da bolsa como adicional.</p>
+                <p className="mt-1 text-slate-500"><strong>Regra de Negócio:</strong> Atestados Médicos (com comprovante) abonam faltas e não possuem desconto. Dia sem nenhuma batida (entrada ou saída) é falta automática e, como cada ausência não justificada, desconta 1/30 da bolsa declarada. Hoje não entra na conta. Atraso na entrada ou saída antecipada acima de ${INTERN_TOLERANCE_MINUTES} min (por marcação, sem compensação; domingos não contam) desconta proporcionalmente às horas do turno.</p>
               </div>
               <div className="bg-indigo-50 border border-indigo-200 rounded-lg px-3.5 py-2 text-right shrink-0">
                 <span className="text-[10px] text-indigo-700 uppercase tracking-wider font-semibold block">Total Geral de Bolsas</span>
@@ -709,19 +713,17 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
                     <th className="p-3 font-semibold">Bolsa/Auxílio</th>
                     <th className="p-3 font-semibold">Ocorrências do Mês</th>
                     <th className="p-3 font-semibold text-center">Dias Descontados</th>
-                    <th className="p-3 font-semibold text-right">Desconto (1/30)</th>
-                    <th className="p-3 font-semibold text-center">Domingos Trabalhados</th>
-                    <th className="p-3 font-semibold text-right">Adicional Domingo</th>
+                    <th className="p-3 font-semibold text-right">Desconto (faltas + atrasos)</th>
                     <th className="p-3 font-semibold text-right">Valor Final Devido</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {calculatedInterns.length === 0 ? (
                     <tr>
-                      <td colSpan="9" className="p-4 text-center text-gray-400">Nenhum estagiário correspondente aos filtros.</td>
+                      <td colSpan="7" className="p-4 text-center text-gray-400">Nenhum estagiário correspondente aos filtros.</td>
                     </tr>
                   ) : (
-                    calculatedInterns.map(({ intern, allowance, medicalDays, deductibleDays, autoAbsences, dailyValue, deductionValue, occurrenceDetails, sundaysWorked, sundayBonusValue, finalPayment }) => {
+                    calculatedInterns.map(({ intern, allowance, medicalDays, deductibleDays, autoAbsences, dailyValue, deductionValue, occurrenceDetails, punctuality, lateDeductionValue, finalPayment }) => {
                       return (
                         <tr key={intern.id} className="hover:bg-slate-50 transition-colors">
                           <td className="p-3 font-medium text-gray-800">
@@ -737,7 +739,7 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
                             </div>
                           </td>
                           <td className="p-3 max-w-xs">
-                            {occurrenceDetails.length === 0 && autoAbsences.length === 0 ? (
+                            {occurrenceDetails.length === 0 && autoAbsences.length === 0 && punctuality.length === 0 ? (
                               <span className="text-gray-400 italic text-[10px]">Sem ocorrências no mês</span>
                             ) : (
                               <div className="space-y-1">
@@ -745,6 +747,16 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
                                   <div className="p-1.5 rounded border text-[9px] bg-amber-50 border-amber-200 text-amber-900">
                                     <strong>Falta automática, sem ponto ({autoAbsences.length}d):</strong>{' '}
                                     {autoAbsences.map(d => d.slice(8) + '/' + d.slice(5, 7)).join(', ')}
+                                  </div>
+                                )}
+                                {punctuality.length > 0 && (
+                                  <div className="p-1.5 rounded border text-[9px] bg-orange-50 border-orange-200 text-orange-900">
+                                    <strong>Pontualidade (tolerância {INTERN_TOLERANCE_MINUTES} min):</strong>{' '}
+                                    {punctuality.map(o => [
+                                      `${o.date.slice(8)}/${o.date.slice(5, 7)}`,
+                                      o.lateMinutes ? `atraso ${o.lateMinutes} min` : null,
+                                      o.earlyMinutes ? `saída ${o.earlyMinutes} min antes` : null,
+                                    ].filter(Boolean).join(' ')).join('; ')}
                                   </div>
                                 )}
                                 {occurrenceDetails.map((occ, idx) => (
@@ -769,22 +781,8 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
                             )}
                           </td>
                           <td className="p-3 text-right font-semibold text-red-700">
-                            {deductionValue > 0
-                              ? `- ${fmtBRL(deductionValue)}`
-                              : <span className="text-gray-400 italic font-normal">—</span>}
-                          </td>
-                          <td className="p-3 text-center">
-                            {sundaysWorked > 0 ? (
-                              <span className="bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full font-bold text-[10px]">
-                                {sundaysWorked} {sundaysWorked === 1 ? 'domingo' : 'domingos'}
-                              </span>
-                            ) : (
-                              <span className="text-gray-400 italic">Nenhum</span>
-                            )}
-                          </td>
-                          <td className="p-3 text-right font-semibold text-emerald-700">
-                            {sundayBonusValue > 0
-                              ? `+ ${fmtBRL(sundayBonusValue)}`
+                            {(deductionValue + lateDeductionValue) > 0
+                              ? `- ${fmtBRL(deductionValue + lateDeductionValue)}`
                               : <span className="text-gray-400 italic font-normal">—</span>}
                           </td>
                           <td className="p-3 text-right font-bold text-gray-900 text-sm">
