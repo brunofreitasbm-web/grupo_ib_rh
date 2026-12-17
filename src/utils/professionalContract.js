@@ -36,6 +36,42 @@ const fmtMoney = (value) => {
 
 const esc = (v) => escapeHtmlForDocument(v || '') || '';
 
+// Data de hoje no fuso local no formato YYYY-MM-DD (toISOString() usaria UTC e
+// viraria o dia depois das 21h em Belém).
+export const todayLocalIso = (now = new Date()) => {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+// Valida a data de vigência escolhida por quem emite o contrato (Deliberação 7).
+// A data NÃO é travada: qualquer data válida é aceita. Retroativa/futura apenas
+// gera um aviso para o operador conferir — a regra definitiva (aceitar ou bloquear)
+// ainda está "a confirmar", por isso a política fica isolada aqui.
+export const VIGENCIA_POLICY = { allowPast: true, allowFuture: true };
+
+export const checkContractVigencia = (value, today = todayLocalIso()) => {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return { ok: false, warning: null, error: 'Informe a data de vigência do contrato.' };
+  }
+  const parsed = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(parsed.getTime()) || todayLocalIso(parsed) !== value) {
+    return { ok: false, warning: null, error: 'Data de vigência inválida.' };
+  }
+  if (value < today) {
+    return VIGENCIA_POLICY.allowPast
+      ? { ok: true, warning: 'A data escolhida é anterior a hoje (contrato retroativo). Confira antes de emitir.', error: null }
+      : { ok: false, warning: null, error: 'Data retroativa não permitida.' };
+  }
+  if (value > today) {
+    return VIGENCIA_POLICY.allowFuture
+      ? { ok: true, warning: 'A data escolhida é futura. O contrato passará a valer só a partir dela.', error: null }
+      : { ok: false, warning: null, error: 'Data futura não permitida.' };
+  }
+  return { ok: true, warning: null, error: null };
+};
+
 // Lista os campos essenciais para o contrato; usada para bloquear a emissão
 // com lacunas em vez de gerar um documento incompleto (ver DocumentosProfissionaisTab).
 export const getMissingContractFields = (professional) => {

@@ -3,7 +3,7 @@ import { useBackLayers } from '../../hooks/useBackHandler';
 import { FileText, Eye, Trash, Upload, Loader2, X, Download, Plus, ScrollText, Printer, CheckCircle2, XCircle } from 'lucide-react';
 import { supabase } from '../../supabase';
 import { mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS, fileToBase64, getFriendlyDbErrorMessage } from '../../utils/mappings';
-import { getProfessionalContractHtml, getMissingContractFields } from '../../utils/professionalContract';
+import { getProfessionalContractHtml, getMissingContractFields, checkContractVigencia, todayLocalIso } from '../../utils/professionalContract';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import { toast } from 'sonner';
 import { fmtBRL, approveNf, rejectNf } from '../../utils/payrollShared';
@@ -32,11 +32,13 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
   const [showNfseModal, setShowNfseModal] = useState(false);
 
   const [viewDoc, setViewDoc] = useState(null); // { base64, name, type }
-  const [contractPreview, setContractPreview] = useState(null); // { html } | null
+  const [contractPreview, setContractPreview] = useState(null); // { html, vigenciaInicio } | null
+  const [vigenciaDraft, setVigenciaDraft] = useState(null); // { value } | null — passo de escolha da vigência antes da emissão
 
   // Botão/gesto voltar do celular: fecha a subtela mais interna (ver hooks/useBackHandler).
   useBackLayers([
     { active: !!contractPreview, back: () => setContractPreview(null) },
+    { active: !!vigenciaDraft, back: () => setVigenciaDraft(null) },
     { active: !!viewDoc, back: () => setViewDoc(null) },
     { active: showNfseModal, back: () => setShowNfseModal(false) }
   ]);
@@ -204,10 +206,22 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
       toast.error(`Complete os dados antes de emitir o contrato: ${missing.join(', ')}.`);
       return;
     }
-    const unit = units.find((u) => u.id === selectedProfessional.unitId) || null;
-    const html = sanitizeHtml(getProfessionalContractHtml(selectedProfessional, unit, branding));
-    setContractPreview({ html });
+    // Deliberação 7: a vigência não é automática. O operador escolhe a data a
+    // cada emissão; o padrão sugerido é a vigência já cadastrada, ou hoje.
+    setVigenciaDraft({ value: selectedProfessional.contractStart || todayLocalIso() });
   };
+
+  const handleConfirmVigencia = () => {
+    if (!selectedProfessional || !vigenciaDraft) return;
+    const check = checkContractVigencia(vigenciaDraft.value);
+    if (!check.ok) { toast.error(check.error); return; }
+    const unit = units.find((u) => u.id === selectedProfessional.unitId) || null;
+    const withVigencia = { ...selectedProfessional, contractStart: vigenciaDraft.value };
+    const html = sanitizeHtml(getProfessionalContractHtml(withVigencia, unit, branding));
+    setContractPreview({ html, vigenciaInicio: vigenciaDraft.value });
+    setVigenciaDraft(null);
+  };
+
 
   const handlePrintContract = () => {
     if (!contractPreview) return;
@@ -232,9 +246,20 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
         professional_id: selectedId,
         doc_key: 'contrato',
         content: `data:text/html;charset=utf-8;base64,${btoa(unescape(encodeURIComponent(contractPreview.html)))}`,
-        meta: { name: 'Contrato de Prestação de Serviços.html', type: 'contrato', emitidoEm: new Date().toISOString() },
+        meta: { name: 'Contrato de Prestação de Serviços.html', type: 'contrato', emitidoEm: new Date().toISOString(), vigenciaInicio: contractPreview.vigenciaInicio || null },
       });
       if (error) throw error;
+      // Registra a vigência escolhida no cadastro do prestador (única escrita
+      // além do dossiê; só ocorre quando o operador arquiva a minuta emitida).
+      if (contractPreview.vigenciaInicio && contractPreview.vigenciaInicio !== selectedProfessional?.contractStart) {
+        const { error: vigErr } = await supabase.from('professionals').update({ contract_start: contractPreview.vigenciaInicio }).eq('id', selectedId);
+        if (vigErr) {
+          console.error('Erro ao registrar vigência no cadastro:', vigErr);
+          toast.warning('Minuta arquivada, mas não foi possível atualizar a vigência no cadastro do prestador.');
+        } else {
+          setProfessionals((list) => list.map((p) => (p.id === selectedId ? { ...p, contractStart: contractPreview.vigenciaInicio } : p)));
+        }
+      }
       toast.success('Minuta arquivada no dossiê do prestador.');
       fetchDocs(selectedId);
     } catch (err) {
@@ -475,6 +500,37 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
           </div>
         </div>
       )}
+
+      {vigenciaDraft && (() => {
+        const check = checkContractVigencia(vigenciaDraft.value);
+        return (
+          <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
+            <div className="bg-white rounded-2xl shadow-2xl p-5 w-full max-w-sm relative">
+              <button onClick={() => setVigenciaDraft(null)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 bg-white rounded-full p-1.5 border border-gray-200" aria-label="Fechar">
+                <X size={18} />
+              </button>
+              <h3 className="text-base font-bold text-gray-800 mb-1">Vigência do contrato</h3>
+              <p className="text-[11px] text-gray-500 mb-3">
+                Escolha a data de início da vigência do contrato de {selectedProfessional?.name}. Ela será impressa na Cláusula 6ª e registrada no cadastro quando a minuta for arquivada.
+              </p>
+              <label className="block text-[10px] font-medium text-gray-500 mb-1" htmlFor="pj-vigencia-inicio">Início da vigência</label>
+              <input
+                id="pj-vigencia-inicio"
+                type="date"
+                value={vigenciaDraft.value}
+                onChange={(e) => setVigenciaDraft({ value: e.target.value })}
+                className="w-full p-2 border border-gray-300 rounded-lg text-xs"
+              />
+              {check.error && <p className="text-[11px] text-red-600 mt-2">{check.error}</p>}
+              {check.warning && <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 mt-2">{check.warning}</p>}
+              <div className="flex justify-end gap-2 mt-4">
+                <button onClick={() => setVigenciaDraft(null)} className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-1.5 px-3 rounded-lg text-xs">Cancelar</button>
+                <button onClick={handleConfirmVigencia} disabled={!check.ok} className="bg-teal-600 hover:bg-teal-700 text-white font-semibold py-1.5 px-3 rounded-lg text-xs disabled:opacity-50">Gerar minuta</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {contractPreview && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
