@@ -5,6 +5,7 @@ import { supabase } from '../../supabase';
 import { createDebounced } from '../../utils/debounce';
 import { mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS } from '../../utils/mappings';
 import { computeProfessionalAlerts } from '../../utils/professionalAlerts';
+import { buildOnboardingAlerts, mapOnboardingFromDb, ONBOARDING_SELECT_FIELDS } from '../../utils/onboardingTerapeutas';
 import { BRANDING } from '../../config/branding';
 
 const LEVEL_META = {
@@ -18,16 +19,20 @@ const COLORS = ['#0d9488', '#6366f1', '#f59e0b', '#ef4444', '#8b5cf6', '#0ea5e9'
 export default function DashboardProfissionaisTab({ filterUnit, restrictedUnitIds = [], isActive = true }) {
   const [professionals, setProfessionals] = useState([]);
   const [nfKeysByProfessional, setNfKeysByProfessional] = useState({});
+  const [pendingOnboardings, setPendingOnboardings] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const labels = BRANDING.professionalLabels || { plural: 'Profissionais PJ' };
 
   const fetchAll = useCallback(async () => {
     try {
-      const [{ data: profData }, { data: docData }] = await Promise.all([
+      const [{ data: profData }, { data: docData }, { data: onbData }] = await Promise.all([
         supabase.from('professionals').select(PROFESSIONAL_SELECT_FIELDS).order('name'),
         supabase.from('professional_documents').select('professional_id, doc_key'),
+        // Onboarding de terapeutas (Deliberação 3). Se a migration ainda não foi aplicada, vem vazio e o painel segue normal.
+        supabase.from('professional_onboardings').select(ONBOARDING_SELECT_FIELDS).eq('status', 'aceito'),
       ]);
+      setPendingOnboardings((onbData || []).map(mapOnboardingFromDb).filter((o) => !restrictedUnitIds.includes(o.unitId)));
 
       const profs = (profData || []).map(mapProfessionalFromDb).filter((p) => !restrictedUnitIds.includes(p.unitId));
       setProfessionals(profs);
@@ -52,6 +57,7 @@ export default function DashboardProfissionaisTab({ filterUnit, restrictedUnitId
       .channel('dashboard-pj-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'professionals' }, onRealtimeChange)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'professional_documents' }, onRealtimeChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'professional_onboardings' }, onRealtimeChange)
       .subscribe();
     return () => {
       onRealtimeChange.cancel();
@@ -74,10 +80,13 @@ export default function DashboardProfissionaisTab({ filterUnit, restrictedUnitId
     [activeProfessionals]
   );
 
-  const alerts = useMemo(() => computeProfessionalAlerts({
-    professionals: activeProfessionals,
-    nfKeysByProfessional,
-  }), [activeProfessionals, nfKeysByProfessional]);
+  const alerts = useMemo(() => [
+    ...computeProfessionalAlerts({
+      professionals: activeProfessionals,
+      nfKeysByProfessional,
+    }),
+    ...buildOnboardingAlerts(pendingOnboardings.filter((o) => filterUnit === 'all' || o.unitId === filterUnit)),
+  ], [activeProfessionals, nfKeysByProfessional, pendingOnboardings, filterUnit]);
 
   const criticalCount = alerts.filter((a) => a.level === 'critico').length;
   const atencaoCount = alerts.filter((a) => a.level === 'atencao').length;

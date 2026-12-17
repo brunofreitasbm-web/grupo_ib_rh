@@ -8,7 +8,7 @@ import {
   ScanFace, RefreshCw, CheckCircle2, AlertCircle, Sparkles, GraduationCap, Briefcase, UserCheck,
   PanelLeftClose, PanelLeftOpen, LayoutDashboard, ClipboardList, TrendingUp, Wallet, Bell,
   CalendarCheck, Receipt, Calculator, Palmtree, Stethoscope, UserMinus, Scale, Cake, UserSearch,
-  Settings, ChevronRight, CalendarDays
+  Settings, ChevronRight, CalendarDays, UserPlus
 } from 'lucide-react';
 import { getFaceDescriptor, getMirroredFaceDescriptor, compareFaces, loadModels, toCanvasOrImage } from './utils/faceBiometrics';
 import {
@@ -74,6 +74,7 @@ const ProfissionaisTab = lazyWithRetry(() => import('./components/tabs/Profissio
 const PresencaProfissionaisTab = lazyWithRetry(() => import('./components/tabs/PresencaProfissionaisTab'));
 const ProducaoProfissionaisTab = lazyWithRetry(() => import('./components/tabs/ProducaoProfissionaisTab'));
 const DocumentosProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DocumentosProfissionaisTab'));
+const OnboardingTerapeutasTab = lazyWithRetry(() => import('./components/tabs/OnboardingTerapeutasTab'));
 // Abas do módulo Funcionários CLT (empregados) — terceiro tipo de vínculo do
 // hub de RH, ao lado de Estagiários e Profissionais PJ (ver plano do módulo).
 const DashboardFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DashboardFuncionariosTab'));
@@ -8571,6 +8572,7 @@ export default function App() {
       { id: 'pj_presenca',      label: professionalLabels.presence || 'Registro de Presença', icon: CalendarCheck },
       { id: 'pj_producao',      label: professionalLabels.production || 'Apuração de Produção', icon: Receipt },
       { id: 'pj_documentos',    label: 'Contratos & Notas Fiscais', icon: FileText },
+      { id: 'pj_onboarding',    label: 'Onboarding de Terapeutas', icon: UserPlus },
     ];
 
     const employeeLabels = BRANDING.employeeLabels || { plural: 'Funcionários CLT' };
@@ -8995,6 +8997,11 @@ export default function App() {
                   {(visitedAdminTabs.has('pj_documentos') || activeAdminTab === 'pj_documentos') && (
                   <div style={{ display: activeAdminTab === 'pj_documentos' ? 'block' : 'none' }}>
                     <DocumentosProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={units} branding={BRANDING} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('pj_onboarding') || activeAdminTab === 'pj_onboarding') && (
+                  <div style={{ display: activeAdminTab === 'pj_onboarding' ? 'block' : 'none' }}>
+                    <OnboardingTerapeutasTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_dashboard') || activeAdminTab === 'clt_dashboard') && (
