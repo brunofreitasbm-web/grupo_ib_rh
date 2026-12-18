@@ -18,7 +18,7 @@ import { escapeHtmlForDocument } from './helpers';
 // sustenta o preço por período sem abrir flanco de jornada/subordinação.
 // Ver `modelos de Contratos PJ/Prompt_Contrato_PJ.txt`, Cláusula 6ª.
 
-const fmtDate = (value) => {
+export const fmtDate = (value) => {
   if (!value) return '____/____/______';
   try {
     return new Date(`${value}T00:00:00`).toLocaleDateString('pt-BR');
@@ -27,14 +27,24 @@ const fmtDate = (value) => {
   }
 };
 
-const fmtMoney = (value) => {
+export const fmtMoney = (value) => {
   if (value === null || value === undefined || value === '') return 'a combinar';
   const n = Number(value);
   if (Number.isNaN(n)) return 'a combinar';
   return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 };
 
-const esc = (v) => escapeHtmlForDocument(v || '') || '';
+export const esc = (v) => escapeHtmlForDocument(v || '') || '';
+
+// Cabeçalho institucional compartilhado entre o contrato e o termo de encerramento.
+export const buildDocumentHeaderHtml = ({ unitLogo, unitDisplayName, unitRazaoSocial, unitCnpj, unitAddress }) => `
+    <div style="text-align: center; border-bottom: 2px solid #0f766e; padding-bottom: 15px; margin-bottom: 25px;">
+      ${unitLogo ? `<img src="${unitLogo}" style="height: 60px; margin-bottom: 10px; object-fit: contain;" alt="${esc(unitDisplayName)}" />` : ''}
+      <h1 style="margin: 0; font-size: 20px; font-weight: 800; color: #134e4a; letter-spacing: 1px;">${esc(unitDisplayName).toUpperCase()}</h1>
+      <p style="margin: 4px 0 0; font-size: 10px; text-transform: uppercase; color: #4b5563; font-weight: 600;">${esc(unitRazaoSocial)} • CNPJ: ${esc(unitCnpj)}</p>
+      <p style="margin: 2px 0 0; font-size: 8px; color: #6b7280;">${esc(unitAddress)}</p>
+    </div>
+`;
 
 // Lista os campos essenciais para o contrato; usada para bloquear a emissão
 // com lacunas em vez de gerar um documento incompleto (ver DocumentosProfissionaisTab).
@@ -73,14 +83,7 @@ export const getProfessionalContractHtml = (professional, unit, branding) => {
     p.enderecoBairro, p.enderecoCidade, p.enderecoUf, p.enderecoCep && `CEP ${p.enderecoCep}`,
   ].filter(Boolean).map(esc).join(', ');
 
-  const headerHtml = `
-    <div style="text-align: center; border-bottom: 2px solid #0f766e; padding-bottom: 15px; margin-bottom: 25px;">
-      ${unitLogo ? `<img src="${unitLogo}" style="height: 60px; margin-bottom: 10px; object-fit: contain;" alt="${esc(unitDisplayName)}" />` : ''}
-      <h1 style="margin: 0; font-size: 20px; font-weight: 800; color: #134e4a; letter-spacing: 1px;">${esc(unitDisplayName).toUpperCase()}</h1>
-      <p style="margin: 4px 0 0; font-size: 10px; text-transform: uppercase; color: #4b5563; font-weight: 600;">${esc(unitRazaoSocial)} • CNPJ: ${esc(unitCnpj)}</p>
-      <p style="margin: 2px 0 0; font-size: 8px; color: #6b7280;">${esc(unitAddress)}</p>
-    </div>
-  `;
+  const headerHtml = buildDocumentHeaderHtml({ unitLogo, unitDisplayName, unitRazaoSocial, unitCnpj, unitAddress });
 
   const avisoMinuta = `
     <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;margin-bottom:16px;font-size:9px;color:#92400e;">
