@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { FileText, Eye, Trash, Upload, Loader2, X, Download, Plus, ScrollText, Printer, CheckCircle2, XCircle } from 'lucide-react';
+import { FileText, Eye, Trash, Upload, Loader2, X, Download, Plus, ScrollText, Printer, CheckCircle2, XCircle, FileX } from 'lucide-react';
 import { supabase } from '../../supabase';
 import { mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS, fileToBase64, getFriendlyDbErrorMessage } from '../../utils/mappings';
 import { getProfessionalContractHtml, getMissingContractFields } from '../../utils/professionalContract';
+import { getProfessionalTerminationHtml, getMissingTerminationFields, TERMINATION_MODALITIES, addDays } from '../../utils/professionalTermination';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import { toast } from 'sonner';
 import { fmtBRL, approveNf, rejectNf } from '../../utils/payrollShared';
@@ -17,6 +18,7 @@ const FIXED_DOC_TYPES = [
   { key: 'contrato', label: 'Contrato de Prestação de Serviços' },
   { key: 'cnpj', label: 'Comprovante de CNPJ' },
   { key: 'conselho', label: 'Registro no Conselho Profissional' },
+  { key: 'encerramento', label: 'Termo de Encerramento do Contrato' },
 ];
 
 export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitIds = [], units = [], branding }) {
@@ -32,11 +34,13 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
   const [showNfseModal, setShowNfseModal] = useState(false);
 
   const [viewDoc, setViewDoc] = useState(null); // { base64, name, type }
-  const [contractPreview, setContractPreview] = useState(null); // { html } | null
+  const [contractPreview, setContractPreview] = useState(null); // { html, kind: 'contrato' | 'encerramento', form? } | null
+  const [terminationForm, setTerminationForm] = useState(null); // formulário do encerramento | null
 
   // Botão/gesto voltar do celular: fecha a subtela mais interna (ver hooks/useBackHandler).
   useBackLayers([
     { active: !!contractPreview, back: () => setContractPreview(null) },
+    { active: !!terminationForm, back: () => setTerminationForm(null) },
     { active: !!viewDoc, back: () => setViewDoc(null) },
     { active: showNfseModal, back: () => setShowNfseModal(false) }
   ]);
@@ -206,14 +210,44 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
     }
     const unit = units.find((u) => u.id === selectedProfessional.unitId) || null;
     const html = sanitizeHtml(getProfessionalContractHtml(selectedProfessional, unit, branding));
-    setContractPreview({ html });
+    setContractPreview({ html, kind: 'contrato' });
+  };
+
+  // Data do contrato de origem: a da minuta arquivada no dossiê, se houver;
+  // senão o termo cai em contractStart do cadastro.
+  const archivedContract = docs.find((d) => d.doc_key === 'contrato');
+  const contractDateRef = archivedContract?.meta?.emitidoEm ? archivedContract.meta.emitidoEm.slice(0, 10) : '';
+
+  const handleOpenTermination = () => {
+    if (!selectedProfessional) return;
+    setTerminationForm({
+      modality: 'distrato', initiator: 'contratante', noticeDate: new Date().toISOString().slice(0, 10),
+      terminationDate: '', reason: '', pendingModules: '', settlementValue: '', nonSolicitation: true, notes: '',
+    });
+  };
+
+  const setTermField = (field, value) => setTerminationForm((prev) => {
+    const next = { ...prev, [field]: value };
+    if (next.modality === 'denuncia' && (field === 'noticeDate' || field === 'modality') && next.noticeDate) {
+      next.terminationDate = addDays(next.noticeDate, selectedProfessional?.noticeDays === '' || selectedProfessional?.noticeDays == null ? 30 : selectedProfessional.noticeDays);
+    }
+    return next;
+  });
+
+  const handleGenerateTermination = () => {
+    const missing = getMissingTerminationFields(selectedProfessional, terminationForm);
+    if (missing.length > 0) { toast.error(`Complete os dados: ${missing.join(', ')}.`); return; }
+    const unit = units.find((u) => u.id === selectedProfessional.unitId) || null;
+    const html = sanitizeHtml(getProfessionalTerminationHtml(selectedProfessional, unit, branding, terminationForm, contractDateRef));
+    setContractPreview({ html, kind: 'encerramento', form: terminationForm });
+    setTerminationForm(null);
   };
 
   const handlePrintContract = () => {
     if (!contractPreview) return;
     const printWindow = window.open('', '_blank');
     if (!printWindow) { toast.error('Não foi possível abrir a janela de impressão. Verifique o bloqueador de pop-ups.'); return; }
-    printWindow.document.write(`<html><head><title>Contrato de Prestação de Serviços</title></head><body>${contractPreview.html}</body></html>`);
+    printWindow.document.write(`<html><head><title>${contractPreview.kind === 'encerramento' ? 'Termo de Encerramento de Contrato' : 'Contrato de Prestação de Serviços'}</title></head><body>${contractPreview.html}</body></html>`);
     printWindow.document.close();
     printWindow.onload = () => {
       printWindow.focus();
@@ -226,19 +260,34 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
   // para histórico — mesma tabela usada pelo upload manual do RH.
   const handleSaveContractToDossie = async () => {
     if (!contractPreview || !selectedId) return;
+    const isTermination = contractPreview.kind === 'encerramento';
+    if (isTermination && !window.confirm('Arquivar o termo e INATIVAR este prestador (data de fim do contrato será gravada). Continuar?')) return;
     setSavingContract(true);
     try {
+      const encoded = `data:text/html;charset=utf-8;base64,${btoa(unescape(encodeURIComponent(contractPreview.html)))}`;
+      const meta = isTermination
+        ? {
+            name: 'Termo de Encerramento do Contrato.html', type: 'encerramento',
+            modalidade: contractPreview.form?.modality, dataEncerramento: contractPreview.form?.terminationDate,
+            contratoReferencia: contractDateRef || selectedProfessional?.contractStart || null, emitidoEm: new Date().toISOString(),
+          }
+        : { name: 'Contrato de Prestação de Serviços.html', type: 'contrato', emitidoEm: new Date().toISOString() };
       const { error } = await supabase.from('professional_documents').upsert({
-        professional_id: selectedId,
-        doc_key: 'contrato',
-        content: `data:text/html;charset=utf-8;base64,${btoa(unescape(encodeURIComponent(contractPreview.html)))}`,
-        meta: { name: 'Contrato de Prestação de Serviços.html', type: 'contrato', emitidoEm: new Date().toISOString() },
+        professional_id: selectedId, doc_key: isTermination ? 'encerramento' : 'contrato', content: encoded, meta,
       });
       if (error) throw error;
-      toast.success('Minuta arquivada no dossiê do prestador.');
+      if (isTermination) {
+        const { error: updError } = await supabase.from('professionals')
+          .update({ active: false, contract_end: contractPreview.form.terminationDate }).eq('id', selectedId);
+        if (updError) throw updError;
+        await fetchProfessionals();
+        toast.success('Termo arquivado e prestador inativado.');
+      } else {
+        toast.success('Minuta arquivada no dossiê do prestador.');
+      }
       fetchDocs(selectedId);
     } catch (err) {
-      console.error('Erro ao arquivar contrato:', err);
+      console.error('Erro ao arquivar documento:', err);
       toast.error(getFriendlyDbErrorMessage(err));
     } finally {
       setSavingContract(false);
@@ -277,6 +326,14 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
               className="flex items-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold py-2 px-3 rounded-lg text-xs"
             >
               <ScrollText size={14} /> Emitir Contrato
+            </button>
+          )}
+          {selectedId && (
+            <button
+              onClick={handleOpenTermination}
+              className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold py-2 px-3 rounded-lg text-xs"
+            >
+              <FileX size={14} /> Encerrar Contrato
             </button>
           )}
         </div>
@@ -476,13 +533,86 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
         </div>
       )}
 
+      {terminationForm && selectedProfessional && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl p-5 w-full max-w-lg relative max-h-[90vh] overflow-y-auto">
+            <button onClick={() => setTerminationForm(null)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 bg-white rounded-full p-1.5 border border-gray-200">
+              <X size={18} />
+            </button>
+            <h3 className="text-base font-bold text-gray-800 mb-2">Encerrar Contrato — {selectedProfessional.name}</h3>
+            <p className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 mb-3 text-slate-600">
+              {contractDateRef
+                ? `Contrato de origem: minuta arquivada em ${new Date(`${contractDateRef}T00:00:00`).toLocaleDateString('pt-BR')}.`
+                : selectedProfessional.contractStart
+                  ? `Nenhum contrato arquivado no dossiê; será citada a data de início do cadastro (${new Date(`${selectedProfessional.contractStart}T00:00:00`).toLocaleDateString('pt-BR')}).`
+                  : 'Nenhum contrato arquivado e sem data de início no cadastro: a data do contrato ficará em branco no termo.'}
+            </p>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-medium text-gray-500 mb-1">Modalidade</label>
+                <select value={terminationForm.modality} onChange={(e) => setTermField('modality', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg bg-white">
+                  {Object.entries(TERMINATION_MODALITIES).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+                </select>
+              </div>
+              {terminationForm.modality === 'denuncia' && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-medium text-gray-500 mb-1">Quem denuncia</label>
+                    <select value={terminationForm.initiator} onChange={(e) => setTermField('initiator', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg bg-white">
+                      <option value="contratante">Contratante</option>
+                      <option value="contratada">Contratada (prestador)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-gray-500 mb-1">Data da notificação</label>
+                    <input type="date" value={terminationForm.noticeDate} onChange={(e) => setTermField('noticeDate', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" />
+                  </div>
+                </div>
+              )}
+              <div>
+                <label className="block text-[10px] font-medium text-gray-500 mb-1">Data de encerramento</label>
+                <input type="date" value={terminationForm.terminationDate} onChange={(e) => setTermField('terminationDate', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" />
+              </div>
+              {terminationForm.modality === 'motivada' && (
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Motivo (obrigatório)</label>
+                  <textarea rows={3} value={terminationForm.reason} onChange={(e) => setTermField('reason', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Módulos pendentes (opcional)</label>
+                  <input type="number" min="0" value={terminationForm.pendingModules} onChange={(e) => setTermField('pendingModules', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Valor do acerto R$ (opcional)</label>
+                  <input type="number" min="0" step="0.01" value={terminationForm.settlementValue} onChange={(e) => setTermField('settlementValue', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-gray-700">
+                <input type="checkbox" checked={terminationForm.nonSolicitation} onChange={(e) => setTermField('nonSolicitation', e.target.checked)} />
+                Incluir cláusula de não captação (12 meses)
+              </label>
+              <div>
+                <label className="block text-[10px] font-medium text-gray-500 mb-1">Observações</label>
+                <textarea rows={2} value={terminationForm.notes} onChange={(e) => setTermField('notes', e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 mt-4">
+              <button onClick={() => setTerminationForm(null)} className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-1.5 px-3 rounded-lg text-xs">Cancelar</button>
+              <button onClick={handleGenerateTermination} className="bg-rose-600 hover:bg-rose-700 text-white font-semibold py-1.5 px-3 rounded-lg text-xs">Gerar Minuta</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {contractPreview && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl p-5 w-full max-w-3xl relative h-[90vh] flex flex-col">
             <button onClick={() => setContractPreview(null)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 bg-white rounded-full p-1.5 border border-gray-200">
               <X size={18} />
             </button>
-            <h3 className="text-base font-bold text-gray-800 mb-1">Contrato de Prestação de Serviços — Minuta</h3>
+            <h3 className="text-base font-bold text-gray-800 mb-1">{contractPreview.kind === 'encerramento' ? 'Termo de Encerramento do Contrato' : 'Contrato de Prestação de Serviços'} — Minuta</h3>
             <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mb-3">
               Documento gerado automaticamente a partir do cadastro do prestador. Revise com o jurídico antes de qualquer assinatura.
             </p>
