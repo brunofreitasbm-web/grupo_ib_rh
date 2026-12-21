@@ -15,6 +15,7 @@ const NEEDS_NO_EXTRA = new Set([
   'contrato_experiencia', 'prorrogacao_experiencia', 'contrato_indeterminado', 'ficha_registro',
   'acordo_compensacao', 'acordo_banco_horas', 'opcao_vt', 'declaracao_dependentes_ir',
   'termo_biometria_lgpd', 'termo_confidencialidade', 'declaracao_vinculo',
+  'termo_regulamento_interno', 'autorizacao_uso_imagem', 'autorizacao_desconto',
 ]);
 
 export default function DocumentosFuncionariosTab({ filterUnit, restrictedUnitIds = [], units = [] }) {

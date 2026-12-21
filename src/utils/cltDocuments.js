@@ -60,9 +60,11 @@ function wrap(title, bodyHtml, ctx) {
   `;
 }
 
+// `sig-block` marca o bloco para o pacote de contratação (PDF único), que
+// remove as assinaturas individuais e usa uma página de assinatura única.
 function signatureBlock(employeeName, extraSignatureLabel) {
   return `
-    <div style="display:flex; justify-content:space-between; margin-top:60px; gap:40px;">
+    <div class="sig-block" style="display:flex; justify-content:space-between; margin-top:60px; gap:40px;">
       <div style="flex:1; text-align:center;">
         <div style="border-top:1px solid #1f2937; padding-top:6px; font-size:10px;">${blank(employeeName, 'Empregado(a)')}</div>
       </div>
@@ -216,6 +218,55 @@ const TEMPLATES = {
     dispensa por justa causa (art. 482, "g", da CLT) — e das sanções penais aplicáveis.</p>
     ${signatureBlock(ctx.employee?.name)}
   `, ctx),
+
+  termo_regulamento_interno: (ctx) => wrap('Termo de Ciência do Regulamento Interno', `
+    ${employeeSummary(ctx.employee)}
+    <p>Declaro ter recebido, lido e compreendido o <strong>Regulamento Interno</strong> da empresa${ctx.extra?.rulesVersion ? ` (versão ${ctx.extra.rulesVersion})` : ''},
+    bem como o código de conduta e as políticas internas a ele vinculadas, comprometendo-me a cumpri-los durante toda a
+    vigência do contrato de trabalho.</p>
+    <p>Estou ciente de que o descumprimento das normas internas poderá ensejar a aplicação das medidas disciplinares
+    cabíveis (advertência, suspensão ou dispensa por justa causa, nos termos do art. 482 da CLT), observada a gradação
+    e a proporcionalidade, e de que eventuais alterações do regulamento me serão comunicadas por escrito.</p>
+    ${signatureBlock(ctx.employee?.name)}
+  `, ctx),
+
+  autorizacao_uso_imagem: (ctx) => {
+    const choice = ctx.extra?.imageConsent;
+    const mark = (on) => (on ? '(X)' : '(&nbsp;&nbsp;)');
+    return wrap('Termo de Autorização de Uso de Imagem e Voz', `
+    ${employeeSummary(ctx.employee)}
+    <p>Nos termos do art. 5º, X, da Constituição Federal, do art. 20 do Código Civil e da Lei nº 13.709/2018 (LGPD), manifesto
+    minha escolha quanto ao uso da minha imagem e voz, captadas em fotos, vídeos e gravações realizados no ambiente de
+    trabalho e em eventos da empresa, para fins institucionais, de comunicação interna e de divulgação em sites, redes
+    sociais e materiais da empresa, a título gratuito:</p>
+    <p style="margin-left:15px;"><strong>${mark(choice === 'autoriza')} AUTORIZO</strong> o uso da minha imagem e voz nas finalidades acima.<br/>
+    <strong>${mark(choice === 'nao_autoriza')} NÃO AUTORIZO</strong> o uso da minha imagem e voz.</p>
+    <p>Esta autorização é independente do contrato de trabalho: a recusa não gera qualquer prejuízo ao vínculo e a
+    autorização pode ser revogada a qualquer tempo, por escrito, junto ao RH, sem efeito sobre materiais já publicados
+    antes da revogação. A imagem não será utilizada de forma que atente contra a honra, a boa fama ou a respeitabilidade.</p>
+    ${signatureBlock(ctx.employee?.name)}
+  `, ctx);
+  },
+
+  autorizacao_desconto: (ctx) => {
+    const e = ctx.employee || {};
+    const items = ctx.extra?.discountItems || [
+      e.vtOpted ? 'Vale-transporte: até 6% (seis por cento) do salário base, limitado ao valor efetivamente fornecido (Lei nº 7.418/1985);' : null,
+      e.vrOpted ? 'Vale-refeição/alimentação: participação do(a) empregado(a), conforme política da empresa e programa de alimentação aplicável;' : null,
+      e.healthPlan ? 'Plano de saúde/odontológico: mensalidade ou coparticipação do(a) titular e dependentes inscritos;' : null,
+      'Adiantamentos salariais concedidos a pedido do(a) empregado(a);',
+      'Danos causados à empresa por dolo do(a) empregado(a), ou por culpa, nos termos do art. 462, §1º, da CLT, mediante prévia apuração.',
+    ].filter(Boolean);
+    return wrap('Termo de Autorização de Descontos em Folha', `
+    ${employeeSummary(e)}
+    <p>Nos termos do art. 462 da CLT e da Súmula 342 do TST, autorizo expressamente o empregador a descontar da minha
+    remuneração os valores referentes a:</p>
+    <ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>
+    <p>Os descontos observarão os limites legais e os instrumentos coletivos aplicáveis, e serão discriminados no
+    recibo de pagamento. Posso revogar, por escrito, as autorizações que não decorram de obrigação legal.</p>
+    ${signatureBlock(e.name)}
+  `, ctx);
+  },
 
   aviso_ferias: (ctx) => wrap('Aviso de Férias', `
     ${employeeSummary(ctx.employee)}

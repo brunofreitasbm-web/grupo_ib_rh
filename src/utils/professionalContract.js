@@ -236,7 +236,7 @@ export const getProfessionalContractHtml = (professional, unit, branding) => {
         <p>${esc(branding?.documentLocation) || ''}, ${new Date().toLocaleDateString('pt-BR')}.</p>
       </div>
 
-      <table style="width: 100%; margin-top: 50px; font-size: 9px;">
+      <table class="sig-block" style="width: 100%; margin-top: 50px; font-size: 9px;">
         <tr>
           <td style="width: 50%; text-align: center;">
             <div style="border-top: 1px solid #1f2937; width: 80%; margin: 0 auto; padding-top: 4px;">
