@@ -7,7 +7,7 @@ import {
   Camera, Video, Check, Eye, Trash, Upload, Printer, Calendar, FolderOpen, Search,
   ScanFace, RefreshCw, CheckCircle2, AlertCircle, Sparkles, GraduationCap, Briefcase, UserCheck,
   PanelLeftClose, PanelLeftOpen, LayoutDashboard, ClipboardList, TrendingUp, Wallet, Bell,
-  CalendarCheck, Receipt, Calculator, Palmtree, Stethoscope, UserMinus, Scale, Cake, UserSearch,
+  CalendarCheck, Receipt, Calculator, Palmtree, Stethoscope, UserMinus, Scale, Cake, UserSearch, FileSignature,
   Settings, ChevronRight, CalendarDays
 } from 'lucide-react';
 import { getFaceDescriptor, getMirroredFaceDescriptor, compareFaces, loadModels, toCanvasOrImage } from './utils/faceBiometrics';
@@ -65,6 +65,7 @@ const DocumentosTab = lazyWithRetry(() => import('./components/tabs/DocumentosTa
 const DossieTab = lazyWithRetry(() => import('./components/tabs/DossieTab'));
 const AlertasRhTab = lazyWithRetry(() => import('./components/tabs/AlertasRhTab'));
 const AniversariantesTab = lazyWithRetry(() => import('./components/tabs/AniversariantesTab'));
+const ContratosTab = lazyWithRetry(() => import('./components/tabs/ContratosTab'));
 const ConfiguracoesTab = lazyWithRetry(() => import('./components/tabs/ConfiguracoesTab'));
 const BancoTalentosTab = lazyWithRetry(() => import('./components/tabs/BancoTalentosTab'));
 // Abas do módulo Profissionais PJ (prestadores de serviço) — separadas das
@@ -875,7 +876,7 @@ export default function App() {
         freelance: !!BRANDING.showFreelanceModule,
       };
       const prefix = { interns: '', professionals: 'pj_', employees: 'clt_', freelance: 'freelance_' };
-      const commonTabs = ['aniversariantes', 'banco_talentos', 'financeiro', 'configuracoes'];
+      const commonTabs = ['contratos', 'aniversariantes', 'banco_talentos', 'financeiro', 'configuracoes'];
       const internTabs = [...(INTERNS_DASHBOARD_ENABLED ? ['dashboard'] : []), 'estagiarios', 'documentos', 'frequencia', 'escala', 'admissional', 'acompanhamento', 'ocorrencias', 'finalizacao', 'rh'];
       const mod = moduleEnabled[saved.module] ? saved.module : null;
       if (!mod) return;
@@ -6076,7 +6077,7 @@ export default function App() {
 
           <p style="text-align: right; margin-bottom: 30px; font-size: 9.5px;">Belém/PA, ${new Date().toLocaleDateString('pt-BR')}.</p>
 
-          <table style="width: 100%; border-collapse: collapse; text-align: center; font-size: 8px; margin-top: 25px;">
+          <table class="sig-block" style="width: 100%; border-collapse: collapse; text-align: center; font-size: 8px; margin-top: 25px;">
             <tr>
               <td style="width: 33%; vertical-align: top; padding: 5px;">
                 <div style="border-top: 1px solid #9ca3af; margin-top: 20px; padding-top: 3px;">
@@ -6141,7 +6142,7 @@ export default function App() {
             : ''
           }
 
-          <table style="width: 100%; border-collapse: collapse; margin-top: 50px; text-align: center; font-size: 10px;">
+          <table class="sig-block" style="width: 100%; border-collapse: collapse; margin-top: 50px; text-align: center; font-size: 10px;">
             <tr>
               <td style="width: 50%; vertical-align: top; padding: 10px;">
                 <div style="border-top: 1px solid #9ca3af; margin-top: 30px; padding-top: 5px;">
@@ -6250,7 +6251,7 @@ export default function App() {
           </table>
 
           <p style="text-align: right; font-size: 9px; color: #4b5563; margin-top: 20px;">Declaro serem verídicas as informações cadastradas acima.</p>
-          <div style="display: flex; justify-content: flex-end; margin-top: 40px;">
+          <div class="sig-block" style="display: flex; justify-content: flex-end; margin-top: 40px;">
             <div style="border-top: 1px solid #9ca3af; width: 250px; text-align: center; padding-top: 5px; font-size: 10px;">
               Assinatura do(a) Estagiário(a)
             </div>
@@ -8598,6 +8599,7 @@ export default function App() {
     const showTalentBank = WORKSPACES[adminWorkspace]?.showTalentBankModule ?? BRANDING.showTalentBankModule;
     const showFinanceModule = WORKSPACES[adminWorkspace]?.showFinanceModule ?? BRANDING.showFinanceModule ?? true;
     const commonNavItems = [
+      { id: 'contratos',       label: 'Contratos',       icon: FileSignature },
       { id: 'aniversariantes', label: 'Aniversariantes', icon: Cake },
       ...(showFinanceModule ? [{ id: 'financeiro', label: 'Financeiro & Folhas', icon: Wallet }] : []),
       ...(showTalentBank ? [{ id: 'banco_talentos', label: 'Banco de Talentos', icon: UserSearch }] : []),
@@ -8950,6 +8952,19 @@ export default function App() {
                   {(visitedAdminTabs.has('rh') || activeAdminTab === 'rh') && (
                   <div style={{ display: activeAdminTab === 'rh' ? 'block' : 'none' }}>
                     <AlertasRhTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onGenerateMinuta={setViewingMinutaIntern} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('contratos') || activeAdminTab === 'contratos') && (
+                  <div style={{ display: activeAdminTab === 'contratos' ? 'block' : 'none' }}>
+                    <ContratosTab
+                      filterUnit={effectiveFilterUnit}
+                      restrictedUnitIds={restrictedUnitIds}
+                      units={visibleUnits}
+                      branding={BRANDING}
+                      getInternDocumentHtml={getDocumentHtml}
+                      showProfessionals={!!BRANDING.showProfessionalsModule}
+                      showEmployees={!!BRANDING.showEmployeesModule}
+                    />
                   </div>
                   )}
                   {(visitedAdminTabs.has('aniversariantes') || activeAdminTab === 'aniversariantes') && (
