@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { ArrowLeft, CheckCircle2, Loader2, ShieldCheck, Upload, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../supabase';
+import { EMPLOYEE_ADMISSION_DOCS } from '../utils/admissionDocs';
+import { useRegistrationDocs } from '../hooks/useRegistrationDocs';
+import RegistrationDocsRetry from './RegistrationDocsRetry';
 import { validateCPF } from '../utils/helpers';
-import { fileToBase64, employeeRpcErrorMessage } from '../utils/mappings';
-import { ADMISSIONAL_DOCUMENTS } from '../config/cltConstants';
+import { employeeRpcErrorMessage } from '../utils/mappings';
 
 // Autocadastro de Funcionários CLT — tela pública, SEM sessão, espelhando o
 // autocadastro de Profissionais PJ (ProfessionalSelfRegistration.jsx), mas
@@ -20,15 +22,6 @@ import { ADMISSIONAL_DOCUMENTS } from '../config/cltConstants';
 // upload de curta duração; cada documento é então enviado por uma chamada
 // separada a attach_employee_self_registration_document(), sequencialmente,
 // com progresso e erro visíveis. Ver supabase_schema.sql, seção 19.
-
-// Subconjunto de ADMISSIONAL_DOCUMENTS (cltConstants.js) que faz sentido o
-// próprio candidato enviar no autocadastro — precisa bater exatamente com a
-// allowlist de doc_key da RPC attach_employee_self_registration_document.
-const SELF_REGISTRATION_DOC_KEYS = [
-  'rg_cnh', 'cpf', 'ctps_digital', 'pis', 'comprovante_residencia', 'titulo_eleitor',
-  'certificado_reservista', 'certidao_nascimento_casamento', 'certidao_cpf_dependentes',
-  'cartao_vacinacao_filhos', 'comprovante_escolaridade', 'foto_3x4',
-];
 
 const emptyForm = {
   unitId: '',
@@ -54,16 +47,16 @@ export default function EmployeeSelfRegistration({ branding, onCancel }) {
   const [progressLabel, setProgressLabel] = useState('');
   const [success, setSuccess] = useState(false);
   const [errors, setErrors] = useState({});
+  const registrationDocs = useRegistrationDocs({
+    rpc: 'attach_employee_self_registration_document', idParam: 'p_employee_id', errorMessage: employeeRpcErrorMessage, onProgress: setProgressLabel,
+  });
 
   const set = (field) => (e) => {
     const value = e?.target ? e.target.value : e;
     setForm((f) => ({ ...f, [field]: value }));
   };
 
-  const requiredDocs = useMemo(
-    () => ADMISSIONAL_DOCUMENTS.filter((d) => SELF_REGISTRATION_DOC_KEYS.includes(d.key)),
-    []
-  );
+  const requiredDocs = EMPLOYEE_ADMISSION_DOCS;
 
   const isDocRequired = (doc) => {
     const pseudoEmployee = { sex: form.sex, birthdate: form.birthdate };
@@ -109,6 +102,13 @@ export default function EmployeeSelfRegistration({ branding, onCancel }) {
     if (!lgpdAccepted) e.lgpd = 'É necessário aceitar o consentimento de tratamento de dados (LGPD).';
     setErrors(e);
     return Object.keys(e).length === 0;
+  };
+
+  const handleRetryDocs = async () => {
+    setSubmitting(true);
+    if (await registrationDocs.send(registrationDocs.pending, files)) setSuccess(true);
+    setSubmitting(false);
+    setProgressLabel('');
   };
 
   const handleSubmit = async (e) => {
@@ -170,27 +170,10 @@ export default function EmployeeSelfRegistration({ branding, onCancel }) {
       const employeeId = data?.employee_id;
       const uploadToken = data?.upload_token;
 
-      if (employeeId && uploadToken) {
-        const docEntries = requiredDocs.filter((d) => files[d.key]);
-        for (let i = 0; i < docEntries.length; i++) {
-          const d = docEntries[i];
-          const file = files[d.key];
-          setProgressLabel(`Enviando anexo ${i + 1}/${docEntries.length}: ${d.label}...`);
-          const base64 = await fileToBase64(file);
-          const { error: attachError } = await supabase.rpc('attach_employee_self_registration_document', {
-            p_employee_id: employeeId,
-            p_token: uploadToken,
-            p_doc_key: d.key,
-            p_content: base64,
-            p_meta: { name: file.name, size: (file.size / 1024).toFixed(1) + ' KB', type: d.key, uploadedAt: new Date().toISOString() },
-          });
-          if (attachError) {
-            throw new Error(`Falha ao enviar "${d.label}": ${employeeRpcErrorMessage(attachError)}`);
-          }
-        }
-      }
+      if (!employeeId) throw new Error('Não foi possível concluir o cadastro. Tente de novo.');
 
-      setSuccess(true);
+      const docs = requiredDocs.filter((d) => files[d.key]).map(({ key, label }) => ({ key, label }));
+      if (await registrationDocs.send({ id: employeeId, token: uploadToken, docs }, files)) setSuccess(true);
     } catch (err) {
       console.error('Erro no autocadastro de funcionário CLT:', err);
       toast.error(employeeRpcErrorMessage(err));
@@ -202,6 +185,10 @@ export default function EmployeeSelfRegistration({ branding, onCancel }) {
 
   const inputClass = (hasError) =>
     `w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 ${hasError ? 'border-red-400 bg-red-50' : 'border-gray-300'}`;
+
+  if (registrationDocs.pending) {
+    return <RegistrationDocsRetry docs={registrationDocs.pending.docs} files={files} onFile={setFile} onRetry={handleRetryDocs} submitting={submitting} progressLabel={progressLabel} />;
+  }
 
   if (success) {
     return (

@@ -856,7 +856,7 @@ export const professionalRpcErrorMessage = (err) => {
   if (msg.includes('invalid_doc_key')) return 'Tipo de documento inválido.';
   if (msg.includes('invalid_file_size')) return 'Arquivo inválido ou excede o limite de 2MB.';
   if (msg.includes('invalid_file_type')) return 'Tipo de arquivo não permitido. Envie imagem (JPG, PNG, WebP) ou PDF.';
-  if (msg.includes('invalid_token') || msg.includes('token_expired')) return 'Sessão de envio de documentos expirada. Reinicie o cadastro.';
+  if (msg.includes('invalid_token') || msg.includes('token_expired')) return 'O prazo para enviar documentos acabou. Entregue ao RH os que faltam: seu cadastro já foi recebido.';
   if (msg.includes('upload_limit_reached')) return 'Limite de anexos deste cadastro atingido.';
   if (msg.includes('not authorized')) return 'Acesso não autorizado para esta operação.';
   return msg || 'Erro inesperado.';
@@ -1255,7 +1255,7 @@ export const employeeRpcErrorMessage = (err) => {
   if (msg.includes('invalid_doc_key')) return 'Tipo de documento inválido.';
   if (msg.includes('invalid_file_size')) return 'Arquivo inválido ou excede o limite de 2MB.';
   if (msg.includes('invalid_file_type')) return 'Tipo de arquivo não permitido. Envie imagem (JPG, PNG, WebP) ou PDF.';
-  if (msg.includes('invalid_token') || msg.includes('token_expired')) return 'Sessão de envio de documentos expirada. Reinicie o cadastro.';
+  if (msg.includes('invalid_token') || msg.includes('token_expired')) return 'O prazo para enviar documentos acabou. Entregue ao RH os que faltam: seu cadastro já foi recebido.';
   if (msg.includes('upload_limit_reached')) return 'Limite de anexos deste cadastro atingido.';
   if (msg.includes('not authorized')) return 'Acesso não autorizado para esta operação.';
   if (msg.includes('invalid_type')) return 'Tipo de marcação inválido.';

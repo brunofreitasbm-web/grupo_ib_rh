@@ -6,8 +6,9 @@
 //   options         -> escolhas da pessoa que o RH registra antes de gerar
 //                      (consentimentos específicos e destacados — LGPD)
 //
-// Documentos não especificados pelo RH ficam em PENDING_DOCUMENTS: aparecem
-// na tela como "pendente de definição" e não entram no PDF.
+// As Regras e Normas (internalRules.js) só entram depois de aprovadas.
+
+import { INTERNAL_RULES, RULES_DOC_KEY } from './internalRules';
 
 export const PACKAGE_DOC_KEY = 'pacote-contratacao';
 export const INTERN_PACKAGE_DOC_KEY = 'pacote_contratacao';
@@ -19,6 +20,8 @@ export const PACKAGE_STATUS = {
   desatualizado: { label: 'Desatualizado', className: 'bg-rose-100 text-rose-700' },
 };
 
+const rulesDoc = (type) => ({ key: RULES_DOC_KEY, label: INTERNAL_RULES[type].titulo, required: true, appliesTo: () => INTERNAL_RULES[type].aprovado });
+
 export const CONTRACT_PACKAGE_TYPES = {
   estagio: {
     label: 'Estágio',
@@ -27,6 +30,7 @@ export const CONTRACT_PACKAGE_TYPES = {
       { key: 'tce', label: 'Termo de Compromisso de Estágio (TCE)', required: true },
       { key: 'pae', label: 'Plano de Atividades do Estagiário (PAE)', required: true },
       { key: 'ficha', label: 'Ficha Cadastral do Estagiário', required: true },
+      rulesDoc('estagio'),
     ],
   },
   pj: {
@@ -34,6 +38,7 @@ export const CONTRACT_PACKAGE_TYPES = {
     title: 'Pacote de Contratação — Prestação de Serviços (PJ)',
     docs: [
       { key: 'contrato', label: 'Contrato de Prestação de Serviços', required: true },
+      rulesDoc('pj'),
     ],
   },
   clt: {
@@ -48,6 +53,7 @@ export const CONTRACT_PACKAGE_TYPES = {
       { key: 'opcao_vt', label: 'Declaração de Opção de Vale-Transporte', required: true },
       { key: 'autorizacao_desconto', label: 'Termo de Autorização de Descontos em Folha', when: () => true },
       { key: 'termo_confidencialidade', label: 'Termo de Confidencialidade (Sigilo)', required: true },
+      rulesDoc('clt'),
       { key: 'termo_regulamento_interno', label: 'Termo de Ciência do Regulamento Interno', required: true },
       { key: 'termo_equipamentos', label: 'Termo de Entrega de Equipamentos, Uniformes e EPI', when: () => true, needsItems: true },
       {
@@ -61,13 +67,6 @@ export const CONTRACT_PACKAGE_TYPES = {
       { key: 'declaracao_dependentes_ir', label: 'Declaração de Dependentes para Imposto de Renda', required: true },
     ],
   },
-};
-
-// Itens que o RH citou e ainda não foram especificados (não presumir).
-export const PENDING_DOCUMENTS = {
-  estagio: ['Documentos extras do estágio (a definir pelo RH)'],
-  pj: ['Documentos extras do PJ (a definir pelo RH)'],
-  clt: [],
 };
 
 // Tipos de contrato CLT sem modelo próprio ainda: o pacote sai sem o

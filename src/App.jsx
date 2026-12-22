@@ -66,7 +66,6 @@ const AcompanhamentoTab = lazyWithRetry(() => import('./components/tabs/Acompanh
 const FinanceiroTab = lazyWithRetry(() => import('./components/tabs/FinanceiroTab'));
 const OcorrenciasTab = lazyWithRetry(() => import('./components/tabs/OcorrenciasTab'));
 const EncerramentoTab = lazyWithRetry(() => import('./components/tabs/EncerramentoTab'));
-const DocumentosTab = lazyWithRetry(() => import('./components/tabs/DocumentosTab'));
 const DossieTab = lazyWithRetry(() => import('./components/tabs/DossieTab'));
 const ContratosTab = lazyWithRetry(() => import('./components/tabs/ContratosTab'));
 const ConfiguracoesTab = lazyWithRetry(() => import('./components/tabs/ConfiguracoesTab'));
@@ -76,13 +75,11 @@ const BancoTalentosTab = lazyWithRetry(() => import('./components/tabs/BancoTale
 const DashboardProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DashboardProfissionaisTab'));
 const ProfissionaisTab = lazyWithRetry(() => import('./components/tabs/ProfissionaisTab'));
 const PresencaProfissionaisTab = lazyWithRetry(() => import('./components/tabs/PresencaProfissionaisTab'));
-const DocumentosProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DocumentosProfissionaisTab'));
 // Abas do módulo Funcionários CLT (empregados) — terceiro tipo de vínculo do
 // hub de RH, ao lado de Estagiários e Profissionais PJ (ver plano do módulo).
 const DashboardFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DashboardFuncionariosTab'));
 const FuncionariosTab = lazyWithRetry(() => import('./components/tabs/FuncionariosTab'));
 const DossieFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DossieFuncionariosTab'));
-const DocumentosFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DocumentosFuncionariosTab'));
 const PontoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/PontoFuncionariosTab'));
 const SaudeOcupacionalTab = lazyWithRetry(() => import('./components/tabs/SaudeOcupacionalTab'));
 const OcorrenciasFuncionariosTab = lazyWithRetry(() => import('./components/tabs/OcorrenciasFuncionariosTab'));
@@ -104,6 +101,7 @@ import { fetchInternBiometry } from './utils/internBiometry';
 import useInternPhotos from './hooks/useInternPhotos';
 import { useBackHandler } from './hooks/useBackHandler';
 import { withAppClaims } from './utils/sessionClaims';
+import { checkBeforeValidation } from './utils/admissionDocs';
 import { verificarRecadastro } from './utils/recadastro';
 // Autocadastro de Profissionais PJ (sem sessão) — carregado sob demanda para
 // não engordar o bundle inicial do quiosque (ver plano do módulo de autocadastro PJ).
@@ -2574,9 +2572,10 @@ export default function App() {
   };
 
   const handleApproveRegistration = async (internId) => {
-    const ok = await askConfirm("Deseja realmente aprovar e validar o recadastro deste estagiário?");
-    if (!ok) return;
     try {
+      const check = await checkBeforeValidation('estagio', { id: internId });
+      if (check.error) { toast.error(check.error, { duration: 12000 }); return; }
+      if (!(await askConfirm(`Deseja realmente aprovar e validar o recadastro deste estagiário?${check.warning}`))) return;
       const { error } = await supabase
         .from('interns')
         .update({ registration_status: 'validated' })
@@ -2958,55 +2957,6 @@ export default function App() {
       console.error('Erro ao deletar ocorrência:', err);
       toast.error('Erro ao excluir ocorrência.');
     }
-  };
-
-  const getInternRhMetrics = (intern) => {
-    const start = new Date(intern.startDate || intern.timestamp || new Date());
-    const end = new Date(intern.endDate || new Date());
-    const lastReport = intern.lastReportDate ? new Date(intern.lastReportDate) : null;
-    const now = new Date();
-
-    const diffMonthsTotal = (end - start) / (1000 * 60 * 60 * 24 * 30.4375);
-    const monthsWorked = Math.max(0, (now - start) / (1000 * 60 * 60 * 24 * 30.4375));
-    
-    const isExceededLegalLimit = diffMonthsTotal > 24;
-    const timeRemainingDays = Math.ceil((end - now) / (1000 * 60 * 60 * 24));
-
-    const recessAccrued = monthsWorked * 2.5;
-    const recessTaken = Number(intern.recessDaysTaken) || 0;
-    const recessBalance = Math.max(0, recessAccrued - recessTaken);
-
-    let reportOverdue = false;
-    let reportAgeMonths = 0;
-    if (lastReport) {
-      reportAgeMonths = (now - lastReport) / (1000 * 60 * 60 * 24 * 30.4375);
-      if (reportAgeMonths > 6) {
-        reportOverdue = true;
-      }
-    } else {
-      if (monthsWorked > 6) {
-        reportOverdue = true;
-      }
-    }
-
-    const uploadedDocsCount = Object.keys(intern.documents || {}).length;
-    const isAdmissionalComplete = uploadedDocsCount === ADMISSIONAL_DOCUMENTS.length;
-
-    return {
-      start,
-      end,
-      monthsWorked,
-      diffMonthsTotal,
-      isExceededLegalLimit,
-      timeRemainingDays,
-      recessAccrued,
-      recessTaken,
-      recessBalance,
-      reportOverdue,
-      reportAgeMonths,
-      uploadedDocsCount,
-      isAdmissionalComplete,
-    };
   };
 
   // ---- Exportação CSV ----
@@ -4466,54 +4416,10 @@ export default function App() {
           p_birthdate: cadastroForm.birthdate || null
         });
 
-        let newId = null;
-        if (createResult.error) {
-          console.warn("Tentando fallback de criação sem novos parâmetros...", createResult.error);
-          const fallbackResult = await supabase.rpc('create_intern_user', {
-            p_email: finalEmail,
-            p_password: '0000',
-            p_name: cadastroForm.name.trim(),
-            p_course: normalizeCourseValue(cadastroForm.course) || cadastroForm.course.trim(),
-            p_institution: cadastroForm.institution.trim(),
-            p_shift: cadastroForm.shift,
-            p_daily_hours: Math.min(Math.max(Number(cadastroForm.dailyHours) || 6, 1), 8),
-            p_unit_id: cadastroForm.unitId,
-            p_start_date: cadastroForm.startDate,
-            p_end_date: cadastroForm.endDate,
-            p_photo: cadastroForm.photo || null,
-            p_cpf: cadastroForm.cpf.trim() || null,
-            p_rg: cadastroForm.rg.trim() || null,
-            p_phone: cadastroForm.phone.trim() || null,
-            p_address: cadastroForm.address.trim() || null,
-            p_bank_name: cadastroForm.bankName.trim() || null,
-            p_bank_agency: cadastroForm.bankAgency.trim() || null,
-            p_bank_account: cadastroForm.bankAccount.trim() || null,
-            p_pix_key: cadastroForm.pixKey.trim() || null,
-            p_emergency_name: cadastroForm.emergencyName.trim() || null,
-            p_emergency_relationship: cadastroForm.emergencyRelationship || 'Pais',
-            p_emergency_phone: cadastroForm.emergencyPhone.trim() || null,
-            p_allowance: Number(cadastroForm.allowance) || 0
-          });
-          if (fallbackResult.error) throw fallbackResult.error;
-          newId = fallbackResult.data;
-
-          // No fallback antigo, precisamos forçar o update dos documentos (tentativa)
-          const { error: fallbackUpdateError } = await supabase
-            .from('interns')
-            .update({
-              registration_status: cadastroForm.registrationStatus || 'pending_validation',
-              documents: updatedDocs,
-              supervisor_name: cadastroForm.supervisorName.trim(),
-              birthdate: cadastroForm.birthdate || null,
-              internship_type: cadastroForm.internshipType || null
-            })
-            .eq('id', newId);
-          if (fallbackUpdateError) {
-            console.error('Erro ao gravar dados complementares do cadastro (fallback):', fallbackUpdateError);
-          }
-        } else {
-          newId = createResult.data;
-        }
+        // Sem os documentos o cadastro não é criado: qualquer falha aqui aparece para
+        // a pessoa, que pode corrigir e enviar de novo.
+        if (createResult.error) throw createResult.error;
+        const newId = createResult.data;
 
         if (!newId) {
           throw new Error("Não foi possível obter o ID do novo estagiário.");
@@ -8712,11 +8618,6 @@ export default function App() {
                     <EncerramentoTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onPrintDocument={handlePrintDocument} />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('documentos') || activeAdminTab === 'documentos') && (
-                  <div style={{ display: activeAdminTab === 'documentos' ? 'block' : 'none' }}>
-                    <DocumentosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onPrintDocument={handlePrintDocument} />
-                  </div>
-                  )}
                   {(visitedAdminTabs.has('admissional') || activeAdminTab === 'admissional') && (
                   <div style={{ display: activeAdminTab === 'admissional' ? 'block' : 'none' }}>
                     <DossieTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
@@ -8730,6 +8631,9 @@ export default function App() {
                       units={visibleUnits}
                       branding={BRANDING}
                       getInternDocumentHtml={getDocumentHtml}
+                      onPrintInternDocument={handlePrintDocument}
+                      onViewMinuta={setViewingMinutaIntern}
+                      isActive={activeAdminTab === 'contratos'}
                       showProfessionals={!!BRANDING.showProfessionalsModule}
                       showEmployees={!!BRANDING.showEmployeesModule}
                     />
@@ -8765,11 +8669,6 @@ export default function App() {
                     <PresencaProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('pj_documentos') || activeAdminTab === 'pj_documentos') && (
-                  <div style={{ display: activeAdminTab === 'pj_documentos' ? 'block' : 'none' }}>
-                    <DocumentosProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={units} branding={BRANDING} />
-                  </div>
-                  )}
                   {(visitedAdminTabs.has('clt_dashboard') || activeAdminTab === 'clt_dashboard') && (
                   <div style={{ display: activeAdminTab === 'clt_dashboard' ? 'block' : 'none' }}>
                     <DashboardFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} isActive={activeAdminTab === 'clt_dashboard'} />
@@ -8783,11 +8682,6 @@ export default function App() {
                   {(visitedAdminTabs.has('clt_dossie') || activeAdminTab === 'clt_dossie') && (
                   <div style={{ display: activeAdminTab === 'clt_dossie' ? 'block' : 'none' }}>
                     <DossieFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_documentos') || activeAdminTab === 'clt_documentos') && (
-                  <div style={{ display: activeAdminTab === 'clt_documentos' ? 'block' : 'none' }}>
-                    <DocumentosFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_ponto') || activeAdminTab === 'clt_ponto') && (

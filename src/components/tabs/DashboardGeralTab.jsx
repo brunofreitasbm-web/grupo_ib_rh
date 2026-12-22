@@ -78,6 +78,7 @@ export default function DashboardGeralTab({ filterUnit, restrictedUnitIds = [], 
 
   const types = activeTypes();
   const active = scoped.filter((p) => p.active);
+  const pendingCount = scoped.filter((p) => p.status === 'a_validar').length;
   const count = (unitId, type) => active.filter((p) => (!unitId || p.unitId === unitId) && (!type || p.type === type)).length;
   const unitIds = [...new Set(active.map((p) => p.unitId))].sort((a, b) => unitName(a).localeCompare(unitName(b), 'pt-BR'));
 
@@ -86,6 +87,7 @@ export default function DashboardGeralTab({ filterUnit, restrictedUnitIds = [], 
     : <span className="text-slate-300" title="Sem avaliação">—</span>);
 
   return (
+    <>
     <div className="space-y-8">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section aria-label="Equipe por unidade">
@@ -117,6 +119,7 @@ export default function DashboardGeralTab({ filterUnit, restrictedUnitIds = [], 
               </tfoot>
             </table>
           </div>
+          {pendingCount > 0 && <p className="mt-2 text-xs text-slate-500">Mais {pendingCount} cadastro(s) a validar, ainda fora do total.</p>}
         </section>
 
         <section aria-label="Aniversários">
@@ -201,10 +204,10 @@ export default function DashboardGeralTab({ filterUnit, restrictedUnitIds = [], 
           </div>
         )}
       </section>
-
+    </div>
       {selected && (
         <AdaptationReviewModal key={selected.person.key} row={selected} unitName={unitName(selected.person.unitId)} authorName={authorName} onClose={() => setSelectedKey('')} onChanged={loadReviews} />
       )}
-    </div>
+    </>
   );
 }

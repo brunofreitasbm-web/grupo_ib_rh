@@ -1,30 +1,33 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { FileText, Eye, Trash, Upload, Loader2, X, Download, Plus, ScrollText, Printer, CheckCircle2, XCircle, FileX } from 'lucide-react';
+import { Eye, Trash, Upload, Loader2, X, Download, Plus, ScrollText, Printer, CheckCircle2, XCircle, FileX } from 'lucide-react';
 import { supabase } from '../../supabase';
-import { mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS, fileToBase64, getFriendlyDbErrorMessage } from '../../utils/mappings';
+import { fileToBase64, getFriendlyDbErrorMessage } from '../../utils/mappings';
 import { getProfessionalContractHtml, getMissingContractFields } from '../../utils/professionalContract';
 import { getProfessionalTerminationHtml, getMissingTerminationFields, TERMINATION_MODALITIES, addDays } from '../../utils/professionalTermination';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import { toast } from 'sonner';
 import { fmtBRL, approveNf, rejectNf } from '../../utils/payrollShared';
 
+import { PROFESSIONAL_ADMISSION_DOCS } from '../../utils/admissionDocs';
+import { PACKAGE_DOC_KEY } from '../../config/contractPackages';
 import NfseUploadModal from '../NfseUploadModal';
 
-// Documentos de Profissionais PJ: contrato de prestação de serviços, dados de
+// Documentos e notas fiscais do PJ, dentro de Contratos: contrato de prestação de serviços, dados de
 // CNPJ/conselho e Notas Fiscais por competência. Tabela própria
 // (professional_documents), independente de document_contents (estagiários).
 const FIXED_DOC_TYPES = [
   { key: 'contrato', label: 'Contrato de Prestação de Serviços' },
-  { key: 'cnpj', label: 'Comprovante de CNPJ' },
-  { key: 'conselho', label: 'Registro no Conselho Profissional' },
+  ...PROFESSIONAL_ADMISSION_DOCS,
   { key: 'encerramento', label: 'Termo de Encerramento do Contrato' },
 ];
+// Rótulo de arquivos que não são oferecidos no envio (chaves antigas e pacote).
+const OTHER_DOC_LABELS = {
+  cnpj: 'Comprovante de CNPJ', conselho: 'Registro no Conselho Profissional', [PACKAGE_DOC_KEY]: 'Pacote de Contratação (PDF único)',
+};
 
-export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitIds = [], units = [], branding }) {
-  const [professionals, setProfessionals] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState('');
+export default function DocumentosProfissionaisTab({ professional: selectedProfessional, unit, branding, onChanged }) {
+  const selectedId = selectedProfessional.id;
   const [docs, setDocs] = useState([]); // [{doc_key, meta, created_at}]
   const [uploading, setUploading] = useState(false);
   const [uploadDocType, setUploadDocType] = useState('contrato');
@@ -46,19 +49,6 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
   ]);
   const [savingContract, setSavingContract] = useState(false);
 
-  const fetchProfessionals = useCallback(async () => {
-    try {
-      const { data, error } = await supabase.from('professionals').select(PROFESSIONAL_SELECT_FIELDS).order('name');
-      if (error) throw error;
-      setProfessionals((data || []).map(mapProfessionalFromDb).filter((p) => !restrictedUnitIds.includes(p.unitId)));
-    } catch (err) {
-      console.error('Erro ao carregar prestadores:', err?.message || err);
-      toast.error(getFriendlyDbErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [restrictedUnitIds]);
-
   const fetchDocs = useCallback(async (professionalId) => {
     if (!professionalId) { setDocs([]); return; }
     try {
@@ -74,10 +64,7 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
     }
   }, []);
 
-  useEffect(() => { fetchProfessionals(); }, [fetchProfessionals]);
   useEffect(() => { fetchDocs(selectedId); }, [selectedId, fetchDocs]);
-
-  const filteredProfessionals = professionals.filter((p) => filterUnit === 'all' || p.unitId === filterUnit);
 
   const nfDocKey = `nf-${nfMonth}`;
   const isNf = uploadDocType === 'nf';
@@ -189,10 +176,8 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
     const fixed = FIXED_DOC_TYPES.find((d) => d.key === docKey);
     if (fixed) return fixed.label;
     if (docKey.startsWith('nf-')) return `Nota Fiscal — ${meta?.competencia || docKey.replace('nf-', '')}`;
-    return docKey;
+    return OTHER_DOC_LABELS[docKey] || docKey;
   };
-
-  const selectedProfessional = professionals.find((p) => p.id === selectedId) || null;
 
   // Emissão do contrato pré-pronto (ver ./utils/professionalContract). Só
   // habilitado para cadastro já validado pelo RH e sem pendências de campo —
@@ -208,7 +193,6 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
       toast.error(`Complete os dados antes de emitir o contrato: ${missing.join(', ')}.`);
       return;
     }
-    const unit = units.find((u) => u.id === selectedProfessional.unitId) || null;
     const html = sanitizeHtml(getProfessionalContractHtml(selectedProfessional, unit, branding));
     setContractPreview({ html, kind: 'contrato' });
   };
@@ -237,7 +221,6 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
   const handleGenerateTermination = () => {
     const missing = getMissingTerminationFields(selectedProfessional, terminationForm);
     if (missing.length > 0) { toast.error(`Complete os dados: ${missing.join(', ')}.`); return; }
-    const unit = units.find((u) => u.id === selectedProfessional.unitId) || null;
     const html = sanitizeHtml(getProfessionalTerminationHtml(selectedProfessional, unit, branding, terminationForm, contractDateRef));
     setContractPreview({ html, kind: 'encerramento', form: terminationForm });
     setTerminationForm(null);
@@ -280,7 +263,7 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
         const { error: updError } = await supabase.from('professionals')
           .update({ active: false, contract_end: contractPreview.form.terminationDate }).eq('id', selectedId);
         if (updError) throw updError;
-        await fetchProfessionals();
+        await onChanged();
         toast.success('Termo arquivado e prestador inativado.');
       } else {
         toast.success('Minuta arquivada no dossiê do prestador.');
@@ -294,217 +277,150 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex justify-center items-center py-12">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-teal-600"></div>
-      </div>
-    );
-  }
-
-  const getUnitName = (unitId) => {
-    const found = units.find((u) => u.id === unitId);
-    return found ? found.name : 'Unidade não identificada';
-  };
-
   return (
-    <div className="bg-white rounded-xl shadow-md overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-          <FileText size={20} className="text-teal-600" /> Contratos &amp; Notas Fiscais (NFSe)
-        </h2>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setShowNfseModal(true)}
-            className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-3 rounded-lg text-xs transition-colors shadow-sm"
-          >
-            <Upload size={14} /> Enviar NFSe (PDF)
-          </button>
-          {selectedId && (
-            <button
-              onClick={handleEmitContract}
-              className="flex items-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold py-2 px-3 rounded-lg text-xs"
-            >
-              <ScrollText size={14} /> Emitir Contrato
-            </button>
-          )}
-          {selectedId && (
-            <button
-              onClick={handleOpenTermination}
-              className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold py-2 px-3 rounded-lg text-xs"
-            >
-              <FileX size={14} /> Encerrar Contrato
-            </button>
-          )}
-        </div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2">
+        <button onClick={() => setShowNfseModal(true)} className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-3 rounded-lg text-xs">
+          <Upload size={14} /> Lançar nota fiscal (PDF)
+        </button>
+        <button onClick={handleEmitContract} className="flex items-center gap-1.5 text-teal-700 bg-teal-50 hover:bg-teal-100 font-semibold py-2 px-3 rounded-lg text-xs">
+          <ScrollText size={14} /> Emitir contrato avulso
+        </button>
+        <button onClick={handleOpenTermination} className="flex items-center gap-1.5 text-rose-700 bg-rose-50 hover:bg-rose-100 font-semibold py-2 px-3 rounded-lg text-xs">
+          <FileX size={14} /> Encerrar contrato
+        </button>
       </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="lg:col-span-2 overflow-x-auto border border-gray-100 rounded-lg">
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr className="bg-gray-50 text-gray-600 border-b border-gray-100">
+              <th className="p-3 font-semibold">Documento</th>
+              <th className="p-3 font-semibold">Arquivo</th>
+              <th className="p-3 font-semibold text-right">Ações</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {docs.length === 0 ? (
+              <tr><td colSpan={3} className="p-6 text-center text-gray-400">Nenhum documento anexado.</td></tr>
+            ) : (
+              docs.map((d) => {
+                const isNfDoc = d.meta?.type === 'nf' || d.doc_key.startsWith('nf-');
+                const status = d.meta?.status || (isNfDoc ? 'pendente' : null);
 
-      <div className="p-4 space-y-4">
-        <div>
-          <label className="block text-xs font-medium text-gray-500 mb-1">Selecione o Prestador PJ</label>
-          <select
-            value={selectedId}
-            onChange={(e) => setSelectedId(e.target.value)}
-            className="w-full p-2.5 border border-gray-300 rounded-lg bg-white text-xs font-medium text-slate-800"
-          >
-            <option value="">Selecione um prestador...</option>
-            {filteredProfessionals.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} • [{getUnitName(p.unitId)}] {p.active === false ? '(Inativo)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {selectedId ? (
-          <div>
-            {selectedProfessional && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 mb-3 flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-800">{selectedProfessional.name}</span>
-                <span className="bg-teal-100 text-teal-800 font-semibold px-2.5 py-0.5 rounded-full text-[10px]">
-                  Unidade: {getUnitName(selectedProfessional.unitId)}
-                </span>
-              </div>
-            )}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 overflow-x-auto border border-gray-100 rounded-lg">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-gray-50 text-gray-600 border-b border-gray-100">
-                    <th className="p-3 font-semibold">Documento</th>
-                    <th className="p-3 font-semibold">Arquivo</th>
-                    <th className="p-3 font-semibold text-right">Ações</th>
+                return (
+                  <tr key={d.doc_key} className="hover:bg-slate-50 transition-colors">
+                    <td className="p-3 font-semibold text-gray-800">
+                      <div className="flex items-center gap-2">
+                        <span>{docLabel(d.doc_key, d.meta)}</span>
+                        {isNfDoc && (
+                          status === 'aprovado' ? (
+                            <span className="bg-green-100 text-green-800 text-[9px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <CheckCircle2 size={10} /> Aprovada
+                            </span>
+                          ) : status === 'rejeitado' ? (
+                            <span className="bg-red-100 text-red-800 text-[9px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1" title={d.meta?.rejectionReason || 'Rejeitada'}>
+                              <XCircle size={10} /> Rejeitada
+                            </span>
+                          ) : (
+                            <span className="bg-amber-100 text-amber-800 text-[9px] font-bold px-2 py-0.5 rounded-full">
+                              ⏳ Pendente de Validação
+                            </span>
+                          )
+                        )}
+                      </div>
+                      {d.meta?.numeroNf && (
+                        <span className="block text-[9px] text-gray-400 font-normal">
+                          Nº {d.meta.numeroNf} {d.meta?.valor ? `• ${Number(d.meta.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}` : ''}
+                        </span>
+                      )}
+                      {status === 'rejeitado' && d.meta?.rejectionReason && (
+                        <span className="block text-[9px] text-red-600 font-normal italic mt-0.5">
+                          Motivo: {d.meta.rejectionReason}
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-3 text-gray-500">{d.meta?.name}{d.meta?.size ? ` (${d.meta.size})` : ''}</td>
+                    <td className="p-3 text-right">
+                      <div className="flex justify-end items-center gap-1.5">
+                        {isNfDoc && (
+                          <>
+                            <button
+                              onClick={() => handleApproveNf(d.doc_key, d.meta)}
+                              className="p-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded text-[10px] font-bold flex items-center gap-1"
+                              title="Aprovar NFSe para repasse"
+                            >
+                              <CheckCircle2 size={13} /> Aprovar
+                            </button>
+                            <button
+                              onClick={() => handleRejectNf(d.doc_key, d.meta)}
+                              className="p-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded text-[10px] font-bold flex items-center gap-1"
+                              title="Rejeitar NFSe"
+                            >
+                              <XCircle size={13} /> Rejeitar
+                            </button>
+                          </>
+                        )}
+                        <button onClick={() => handleView(d.doc_key, d.meta)} className="p-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded" title="Visualizar">
+                          <Eye size={13} />
+                        </button>
+                        <button onClick={() => handleDelete(d.doc_key)} className="p-1.5 bg-red-50 text-red-600 hover:bg-red-100 rounded" title="Remover">
+                          <Trash size={13} />
+                        </button>
+                      </div>
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {docs.length === 0 ? (
-                    <tr><td colSpan={3} className="p-6 text-center text-gray-400">Nenhum documento anexado.</td></tr>
-                  ) : (
-                    docs.map((d) => {
-                      const isNfDoc = d.meta?.type === 'nf' || d.doc_key.startsWith('nf-');
-                      const status = d.meta?.status || (isNfDoc ? 'pendente' : null);
-
-                      return (
-                        <tr key={d.doc_key} className="hover:bg-slate-50 transition-colors">
-                          <td className="p-3 font-semibold text-gray-800">
-                            <div className="flex items-center gap-2">
-                              <span>{docLabel(d.doc_key, d.meta)}</span>
-                              {isNfDoc && (
-                                status === 'aprovado' ? (
-                                  <span className="bg-green-100 text-green-800 text-[9px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
-                                    <CheckCircle2 size={10} /> Aprovada
-                                  </span>
-                                ) : status === 'rejeitado' ? (
-                                  <span className="bg-red-100 text-red-800 text-[9px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1" title={d.meta?.rejectionReason || 'Rejeitada'}>
-                                    <XCircle size={10} /> Rejeitada
-                                  </span>
-                                ) : (
-                                  <span className="bg-amber-100 text-amber-800 text-[9px] font-bold px-2 py-0.5 rounded-full">
-                                    ⏳ Pendente de Validação
-                                  </span>
-                                )
-                              )}
-                            </div>
-                            {d.meta?.numeroNf && (
-                              <span className="block text-[9px] text-gray-400 font-normal">
-                                Nº {d.meta.numeroNf} {d.meta?.valor ? `• ${Number(d.meta.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}` : ''}
-                              </span>
-                            )}
-                            {status === 'rejeitado' && d.meta?.rejectionReason && (
-                              <span className="block text-[9px] text-red-600 font-normal italic mt-0.5">
-                                Motivo: {d.meta.rejectionReason}
-                              </span>
-                            )}
-                          </td>
-                          <td className="p-3 text-gray-500">{d.meta?.name} ({d.meta?.size})</td>
-                          <td className="p-3 text-right">
-                            <div className="flex justify-end items-center gap-1.5">
-                              {isNfDoc && (
-                                <>
-                                  <button
-                                    onClick={() => handleApproveNf(d.doc_key, d.meta)}
-                                    className="p-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded text-[10px] font-bold flex items-center gap-1"
-                                    title="Aprovar NFSe para repasse"
-                                  >
-                                    <CheckCircle2 size={13} /> Aprovar
-                                  </button>
-                                  <button
-                                    onClick={() => handleRejectNf(d.doc_key, d.meta)}
-                                    className="p-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded text-[10px] font-bold flex items-center gap-1"
-                                    title="Rejeitar NFSe"
-                                  >
-                                    <XCircle size={13} /> Rejeitar
-                                  </button>
-                                </>
-                              )}
-                              <button onClick={() => handleView(d.doc_key, d.meta)} className="p-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded" title="Visualizar">
-                                <Eye size={13} />
-                              </button>
-                              <button onClick={() => handleDelete(d.doc_key)} className="p-1.5 bg-red-50 text-red-600 hover:bg-red-100 rounded" title="Remover">
-                                <Trash size={13} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 h-fit">
-              <h3 className="font-semibold text-slate-700 flex items-center gap-1 text-xs">
-                <Upload size={14} className="text-teal-600" /> Anexar Documento
-              </h3>
-              <form onSubmit={handleUpload} className="space-y-3">
-                <div>
-                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Tipo</label>
-                  <select value={uploadDocType} onChange={(e) => setUploadDocType(e.target.value)} className="w-full p-2 border border-gray-300 bg-white rounded-lg text-xs">
-                    {FIXED_DOC_TYPES.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
-                    <option value="nf">Nota Fiscal (por competência)</option>
-                  </select>
-                </div>
-
-                {isNf && (
-                  <>
-                    <div>
-                      <label className="block text-[10px] font-medium text-gray-500 mb-1">Competência</label>
-                      <input type="month" value={nfMonth} onChange={(e) => setNfMonth(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-medium text-gray-500 mb-1">Nº da NF</label>
-                        <input type="text" value={nfNumero} onChange={(e) => setNfNumero(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-medium text-gray-500 mb-1">Valor (R$)</label>
-                        <input type="text" value={nfValor} onChange={(e) => setNfValor(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <div>
-                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Arquivo PDF ou Imagem</label>
-                  <input id="pj-doc-file-input" type="file" required accept=".pdf,.png,.jpg,.jpeg" className="w-full text-xs p-1.5 bg-white border border-gray-300 rounded-lg" />
-                  <p className="text-[8px] text-gray-400 mt-1">Permitidos: PDF, PNG, JPG de até 2MB.</p>
-                </div>
-
-                <button type="submit" disabled={uploading} className="w-full bg-teal-600 hover:bg-teal-700 text-white font-semibold py-2 px-3 rounded-lg text-xs disabled:opacity-50 flex items-center justify-center gap-1">
-                  {uploading ? <><Loader2 size={12} className="animate-spin" /> Enviando...</> : <><Plus size={12} /> Salvar</>}
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-        ) : (
-          <div className="bg-slate-50 rounded-xl p-8 border border-slate-100 text-center text-slate-400 text-sm">
-            <FileText size={40} className="mx-auto text-slate-300 mb-2" />
-            Selecione um prestador acima para gerenciar seus documentos.
-          </div>
-        )}
+                );
+              })
+            )}
+          </tbody>
+        </table>
       </div>
+
+      <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 h-fit">
+        <h3 className="font-semibold text-slate-700 flex items-center gap-1 text-xs">
+          <Upload size={14} className="text-teal-600" /> Anexar Documento
+        </h3>
+        <form onSubmit={handleUpload} className="space-y-3">
+          <div>
+            <label className="block text-[10px] font-medium text-gray-500 mb-1">Tipo</label>
+            <select value={uploadDocType} onChange={(e) => setUploadDocType(e.target.value)} className="w-full p-2 border border-gray-300 bg-white rounded-lg text-xs">
+              {FIXED_DOC_TYPES.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+              <option value="nf">Nota Fiscal (por competência)</option>
+            </select>
+          </div>
+
+          {isNf && (
+            <>
+              <div>
+                <label className="block text-[10px] font-medium text-gray-500 mb-1">Competência</label>
+                <input type="month" value={nfMonth} onChange={(e) => setNfMonth(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Nº da NF</label>
+                  <input type="text" value={nfNumero} onChange={(e) => setNfNumero(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Valor (R$)</label>
+                  <input type="text" value={nfValor} onChange={(e) => setNfValor(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
+                </div>
+              </div>
+            </>
+          )}
+
+          <div>
+            <label className="block text-[10px] font-medium text-gray-500 mb-1">Arquivo PDF ou Imagem</label>
+            <input id="pj-doc-file-input" type="file" required accept=".pdf,.png,.jpg,.jpeg" className="w-full text-xs p-1.5 bg-white border border-gray-300 rounded-lg" />
+            <p className="text-[8px] text-gray-400 mt-1">Permitidos: PDF, PNG, JPG de até 2MB.</p>
+          </div>
+
+          <button type="submit" disabled={uploading} className="w-full bg-teal-600 hover:bg-teal-700 text-white font-semibold py-2 px-3 rounded-lg text-xs disabled:opacity-50 flex items-center justify-center gap-1">
+            {uploading ? <><Loader2 size={12} className="animate-spin" /> Enviando...</> : <><Plus size={12} /> Salvar</>}
+          </button>
+        </form>
+      </div>
+    </div>
 
       {viewDoc && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
@@ -514,8 +430,8 @@ export default function DocumentosProfissionaisTab({ filterUnit, restrictedUnitI
             </button>
             <h3 className="text-base font-bold text-gray-800 mb-4">{viewDoc.name}</h3>
             <div className="flex-1 w-full bg-slate-100 rounded-xl overflow-hidden border border-slate-200 mb-4">
-              {viewDoc.base64.startsWith('data:application/pdf') ? (
-                <iframe src={viewDoc.base64} className="w-full h-full border-none" title={viewDoc.name} />
+              {/^data:(application\/pdf|text\/html)/.test(viewDoc.base64) ? (
+                <iframe sandbox={viewDoc.base64.startsWith('data:text/html') ? '' : undefined} src={viewDoc.base64} className="w-full h-full border-none" title={viewDoc.name} />
               ) : (
                 <div className="w-full h-full flex items-center justify-center p-2 bg-slate-200">
                   <img src={viewDoc.base64} alt={viewDoc.name} className="max-w-full max-h-full object-contain rounded shadow" />

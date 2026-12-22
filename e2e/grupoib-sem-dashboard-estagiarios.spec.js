@@ -56,7 +56,8 @@ async function assertNoInternsDashboard(page) {
   const text = await page.locator('body').innerText();
   for (const n of EXTERNAL_NAMES) expect(text).not.toContain(n);
   expect(text).not.toMatch(/Outro Workspace/i);
-  await expect(page.getByRole('button', { name: /^\s*Dashboard\s*$/ })).toHaveCount(0);
+  // Só existe o Dashboard da seção Geral; o antigo, de estagiários, continua fora.
+  await expect(page.getByRole('button', { name: /^\s*Dashboard\s*$/ })).toHaveCount(1);
 }
 
 const cenarios = [
@@ -80,16 +81,15 @@ for (const c of cenarios) {
   });
 }
 
-const ABAS = ['Estagiários', 'Documentos', 'Frequência', 'Escala', 'Documentos Admissionais', 'Acompanhamento & Recesso', 'Abonos & Ocorrências', 'Desligamento / Rescisão', 'Alertas & Pendências'];
+const ABAS = ['Dashboard', 'Equipe', 'Apuração Mensal', 'Férias', 'Contratos & Termos', 'Financeiro', 'Estagiários', 'Frequência', 'Escala', 'Documentos Admissionais', 'Acompanhamento & Recesso', 'Abonos & Ocorrências', 'Desligamento / Rescisão'];
 
-test('Grupo IB: seletor sem "Todas as unidades" nao lista estagiarios de outro workspace em nenhuma aba', async ({ page }) => {
+test('Grupo IB: seletor nao oferece nem lista estagiarios de outro workspace em nenhuma aba', async ({ page }) => {
   const requests = [];
   await setup(page, null, requests);
   await page.goto('/');
   await enterAdmin(page);
   await page.waitForTimeout(2500);
   const select = page.locator('select[title="Filtrar por unidade"]').first();
-  expect(await select.locator('option[value="all"]').count()).toBe(0);
   // O seletor de unidades também não pode oferecer unidades de outro workspace.
   const opts = await select.locator('option').allInnerTexts();
   console.log('opcoes do filtro de unidade:', JSON.stringify(opts));
@@ -102,6 +102,8 @@ test('Grupo IB: seletor sem "Todas as unidades" nao lista estagiarios de outro w
     await page.waitForTimeout(1500);
     visitadas.push(aba);
     await assertNoInternsDashboard(page);
+    // "Todas as unidades" só existe na seção Geral.
+    expect(await select.locator('option[value="all"]').count()).toBe(ABAS.indexOf(aba) < 6 ? 1 : 0);
     if (aba === 'Estagiários') await page.screenshot({ path: `${SHOTS}/grupoib-estagiarios-todas-unidades.png`, fullPage: true });
   }
   console.log('abas visitadas:', visitadas.join(', '));

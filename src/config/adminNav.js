@@ -2,7 +2,7 @@
 // valida por aqui a aba salva no navegador).
 
 import {
-  LayoutDashboard, Users, Calculator, Palmtree, FileSignature, Wallet, GraduationCap, Printer, ClipboardList,
+  LayoutDashboard, Users, Calculator, Palmtree, FileSignature, Wallet, GraduationCap, ClipboardList,
   CalendarDays, FolderOpen, TrendingUp, AlertTriangle, Lock, CalendarCheck, FileText, Briefcase, Timer,
   Stethoscope, UserMinus, Scale, UserSearch, Settings,
 } from 'lucide-react';
@@ -25,7 +25,6 @@ export const MODULE_NAV = {
   interns: [
     ...(INTERNS_DASHBOARD_ENABLED ? [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }] : []),
     { id: 'estagiarios', label: 'Estagiários', icon: GraduationCap },
-    { id: 'documentos', label: 'Documentos', icon: Printer },
     { id: 'frequencia', label: 'Frequência', icon: ClipboardList },
     { id: 'escala', label: 'Escala', icon: CalendarDays },
     { id: 'admissional', label: 'Documentos Admissionais', icon: FolderOpen },
@@ -37,13 +36,11 @@ export const MODULE_NAV = {
     { id: 'pj_dashboard', label: 'Resumo PJ', icon: LayoutDashboard },
     { id: 'pj_profissionais', label: BRANDING.professionalLabels?.plural || 'Profissionais PJ', icon: Users },
     { id: 'pj_presenca', label: BRANDING.professionalLabels?.presence || 'Registro de Presença', icon: CalendarCheck },
-    { id: 'pj_documentos', label: 'Contratos & Notas Fiscais', icon: FileText },
   ] : [],
   employees: BRANDING.showEmployeesModule ? [
     { id: 'clt_dashboard', label: 'Resumo CLT', icon: LayoutDashboard },
     { id: 'clt_funcionarios', label: BRANDING.employeeLabels?.plural || 'Funcionários CLT', icon: Briefcase },
     { id: 'clt_dossie', label: 'Documentos Admissionais', icon: FolderOpen },
-    { id: 'clt_documentos', label: 'Contratos & Termos (CLT)', icon: FileText },
     { id: 'clt_ponto', label: BRANDING.employeeLabels?.timesheet || 'Ponto Eletrônico', icon: Timer },
     { id: 'clt_saude', label: 'Saúde Ocupacional', icon: Stethoscope },
     { id: 'clt_ocorrencias', label: 'Ocorrências', icon: AlertTriangle },

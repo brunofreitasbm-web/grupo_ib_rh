@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useBackLayers } from '../../hooks/useBackHandler';
 import useFocusPerson from '../../hooks/useFocusPerson';
 import { Users, Plus, Pencil, Trash2, Save, X, Building2, Upload, Camera, RefreshCw, CheckCircle2, AlertCircle, ScanFace } from 'lucide-react';
+import { checkBeforeValidation } from '../../utils/admissionDocs';
 import { supabase } from '../../supabase';
 import useInternPhotos from '../../hooks/useInternPhotos';
 import { fetchInternBiometry, fetchInternBiometryIds, invalidateInternPhoto } from '../../utils/internBiometry';
@@ -619,9 +620,10 @@ export default function EstagiariosTab({ filterUnit, restrictedUnitIds = [], foc
   };
 
   const handleApproveRegistration = async (internId) => {
-    const ok = window.confirm("Deseja realmente aprovar e validar o recadastro deste estagiário?");
-    if (!ok) return;
     try {
+      const check = await checkBeforeValidation('estagio', { id: internId });
+      if (check.error) { toast.error(check.error, { duration: 12000 }); return; }
+      if (!window.confirm(`Deseja realmente aprovar e validar o recadastro deste estagiário?${check.warning}`)) return;
       const { error } = await supabase
         .from('interns')
         .update({ registration_status: 'validated' })
