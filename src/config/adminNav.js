@@ -4,15 +4,16 @@
 import {
   LayoutDashboard, Users, Calculator, Palmtree, FileSignature, Wallet, GraduationCap, Printer, ClipboardList,
   CalendarDays, FolderOpen, TrendingUp, AlertTriangle, Lock, CalendarCheck, FileText, Briefcase, Timer,
-  Stethoscope, UserMinus, Scale, UserSearch, Settings, Bell,
+  Stethoscope, UserMinus, Scale, UserSearch, Settings,
 } from 'lucide-react';
 import { BRANDING } from './branding';
 import { INTERNS_DASHBOARD_ENABLED } from './features';
 
 // Seção "Geral": CLT, estágio e PJ juntos. Abre com todas as unidades.
-export const HOME_TAB = 'equipe';
+export const HOME_TAB = 'geral_dashboard';
 const showFinance = BRANDING.showFinanceModule ?? true;
 export const GENERAL_NAV = [
+  { id: 'geral_dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'equipe', label: 'Equipe', icon: Users },
   { id: 'apuracao', label: 'Apuração Mensal', icon: Calculator },
   { id: 'ferias', label: 'Férias', icon: Palmtree },
@@ -31,7 +32,6 @@ export const MODULE_NAV = {
     { id: 'acompanhamento', label: 'Acompanhamento & Recesso', icon: TrendingUp },
     { id: 'ocorrencias', label: 'Abonos & Ocorrências', icon: AlertTriangle },
     { id: 'finalizacao', label: 'Desligamento / Rescisão', icon: Lock },
-    { id: 'rh', label: 'Alertas & Pendências', icon: Bell },
   ],
   professionals: BRANDING.showProfessionalsModule ? [
     { id: 'pj_dashboard', label: 'Resumo PJ', icon: LayoutDashboard },
@@ -48,7 +48,6 @@ export const MODULE_NAV = {
     { id: 'clt_saude', label: 'Saúde Ocupacional', icon: Stethoscope },
     { id: 'clt_ocorrencias', label: 'Ocorrências', icon: AlertTriangle },
     { id: 'clt_encerramento', label: 'Desligamento / Rescisão', icon: UserMinus },
-    { id: 'clt_alertas', label: 'Alertas & Pendências', icon: Bell },
   ] : [],
   freelance: BRANDING.showFreelanceModule ? [
     { id: 'freelance_freelancers', label: BRANDING.freelanceLabels?.plural || 'Freelancers', icon: Users },

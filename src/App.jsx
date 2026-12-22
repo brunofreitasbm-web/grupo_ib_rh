@@ -55,6 +55,7 @@ const DashboardTab = INTERNS_DASHBOARD_ENABLED
   ? lazyWithRetry(() => import('./components/tabs/DashboardTab'))
   : null;
 // Seção "Geral": CLT, estágio e PJ na mesma tela.
+const DashboardGeralTab = lazyWithRetry(() => import('./components/tabs/DashboardGeralTab'));
 const EquipeTab = lazyWithRetry(() => import('./components/tabs/EquipeTab'));
 const ApuracaoGeralTab = lazyWithRetry(() => import('./components/tabs/ApuracaoGeralTab'));
 const FeriasTab = lazyWithRetry(() => import('./components/tabs/FeriasTab'));
@@ -67,8 +68,6 @@ const OcorrenciasTab = lazyWithRetry(() => import('./components/tabs/Ocorrencias
 const EncerramentoTab = lazyWithRetry(() => import('./components/tabs/EncerramentoTab'));
 const DocumentosTab = lazyWithRetry(() => import('./components/tabs/DocumentosTab'));
 const DossieTab = lazyWithRetry(() => import('./components/tabs/DossieTab'));
-const AlertasRhTab = lazyWithRetry(() => import('./components/tabs/AlertasRhTab'));
-const AniversariantesTab = lazyWithRetry(() => import('./components/tabs/AniversariantesTab'));
 const ContratosTab = lazyWithRetry(() => import('./components/tabs/ContratosTab'));
 const ConfiguracoesTab = lazyWithRetry(() => import('./components/tabs/ConfiguracoesTab'));
 const BancoTalentosTab = lazyWithRetry(() => import('./components/tabs/BancoTalentosTab'));
@@ -88,7 +87,6 @@ const PontoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/Ponto
 const SaudeOcupacionalTab = lazyWithRetry(() => import('./components/tabs/SaudeOcupacionalTab'));
 const OcorrenciasFuncionariosTab = lazyWithRetry(() => import('./components/tabs/OcorrenciasFuncionariosTab'));
 const EncerramentoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/EncerramentoFuncionariosTab'));
-const AlertasFuncionariosTab = lazyWithRetry(() => import('./components/tabs/AlertasFuncionariosTab'));
 // Abas do módulo Freelance (trabalhos pontuais) — quarta categoria de vínculo
 // do hub, ao lado de Estagiários/Profissionais PJ/Funcionários CLT (ver
 // src/config/freelanceConstants.js e a migração 20260927100000_freelance_module.sql).
@@ -451,6 +449,7 @@ export default function App() {
     setFocusPerson({ tab, id: person.id, nonce: Date.now() });
     setActiveAdminTab(tab);
   };
+  const openCadastro = (person) => openPersonIn(person, PERSON_TYPES[person.type].tab, PERSON_TYPES[person.type].module);
   const focusFor = (tab) => (focusPerson?.tab === tab ? focusPerson : null);
   const [showPublicPayrollModal, setShowPublicPayrollModal] = useState(false);
 
@@ -676,7 +675,6 @@ export default function App() {
   const [chatMessage, setChatMessage] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [chatFeedback, setChatFeedback] = useState('');
-  const [pendingChatCount, setPendingChatCount] = useState(0);
 
   // Auto-selecionar ID do estagiário se estiver logado individualmente
   useEffect(() => {
@@ -931,28 +929,6 @@ export default function App() {
     }
   }, [user]);
 
-  const fetchPendingChatCount = useCallback(async () => {
-    if (!BRANDING.showSupervisionChat) return;
-    if (!user || user.user_metadata?.role !== 'supervisor') return;
-    // Contagem no servidor (HEAD + count exact): evita baixar todas as linhas de
-    // supervisor_chat. `geo->>status` = 'pending' só casa se geo existir e status for 'pending'.
-    const { count, error } = await supabase
-      .from('records')
-      .select('id', { count: 'exact', head: true })
-      .eq('action', 'supervisor_chat')
-      .eq('geo->>status', 'pending');
-
-    if (!error && typeof count === 'number') {
-      setPendingChatCount(count);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (!BRANDING.showSupervisionChat) return;
-    if (user && user.user_metadata?.role === 'supervisor') {
-      fetchPendingChatCount();
-    }
-  }, [user, fetchPendingChatCount]);
 
   useEffect(() => {
     const handleOnline = async () => {
@@ -1011,23 +987,15 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     fetchRecords();
-    const isSupervisor = user.user_metadata?.role === 'supervisor';
     // Refetch agrupado (trailing 3s): rajadas de eventos disparam uma única busca.
     const refetchRecords = createDebounced(() => {
       fetchRecords();
-      if (BRANDING.showSupervisionChat && isSupervisor) fetchPendingChatCount();
     });
     const channel = supabase
       .channel('records-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, (payload) => {
         // Escritas do motor de auditoria não devem causar refetch (evita loop).
         if (isAuditRecordEvent(payload)) return;
-        if (BRANDING.showSupervisionChat && isSupervisor && payload.eventType === 'INSERT' && payload.new?.action === 'supervisor_chat') {
-          toast.info(`Novo chamado recebido de ${payload.new.intern_name}: "${payload.new.justification?.substring(0, 30)}..."`, {
-            onClick: () => setActiveAdminTab('rh'),
-            autoClose: 8000
-          });
-        }
         refetchRecords();
       })
       .subscribe();
@@ -1035,7 +1003,7 @@ export default function App() {
       refetchRecords.cancel();
       supabase.removeChannel(channel);
     };
-  }, [user, fetchRecords, fetchPendingChatCount]);
+  }, [user, fetchRecords]);
 
   // 3. Lista de estagiários
   const fetchInterns = useCallback(async () => {
@@ -6718,142 +6686,6 @@ export default function App() {
   };
 
   // ============================================================
-  // PAINEL: Alertas de RH e Contratos
-  // ============================================================
-  const renderRhAlertsSection = () => {
-    const filteredInterns = interns.filter(i => filterUnit === 'all' || i.unitId === filterUnit);
-    const internsRhData = filteredInterns.map(intern => {
-      const metrics = getInternRhMetrics(intern);
-      return { intern, metrics };
-    });
-
-    const activeInternsRh = internsRhData.filter(d => d.intern.active !== false);
-    const overdueReports = activeInternsRh.filter(d => d.metrics.reportOverdue);
-    const contractAlerts = activeInternsRh.filter(d => d.metrics.isExceededLegalLimit || d.metrics.timeRemainingDays < 90);
-
-    return (
-      <div className="bg-white rounded-xl shadow-md overflow-hidden">
-        <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-            <ShieldAlert size={20} className="text-indigo-600" /> Alertas de Contratos & Recesso (RH)
-          </h2>
-          <span className="text-xs text-gray-500">Lei nº 11.788/2008</span>
-        </div>
-        <div className="p-4 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-3 bg-red-50 border border-red-100 rounded-lg text-center">
-              <span className="text-xs font-semibold text-red-700 block uppercase">Relatórios Pendentes (&gt;6 meses)</span>
-              <span className="text-2xl font-bold text-red-900">{overdueReports.length}</span>
-            </div>
-            <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg text-center">
-              <span className="text-xs font-semibold text-amber-700 block uppercase">Fim de Contrato (&lt;90 dias)</span>
-              <span className="text-2xl font-bold text-amber-900">{contractAlerts.length}</span>
-            </div>
-            <div className="p-3 bg-blue-50 border border-blue-100 rounded-lg text-center">
-              <span className="text-xs font-semibold text-blue-700 block uppercase">Estagiários Monitorados</span>
-              <span className="text-2xl font-bold text-blue-900">{activeInternsRh.length}</span>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto border border-gray-100 rounded-lg">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-gray-50 text-gray-600 uppercase tracking-wider border-b border-gray-100">
-                  <th className="p-3 font-semibold">Estagiário</th>
-                  <th className="p-3 font-semibold">Vigência do Contrato</th>
-                  <th className="p-3 font-semibold">Relatório Semestral</th>
-                  <th className="p-3 font-semibold">Recesso Remunerado (Proporcional)</th>
-                  <th className="p-3 font-semibold">Status de RH</th>
-                  <th className="p-3 font-semibold text-center">Minuta de Contrato</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {activeInternsRh.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className="p-4 text-center text-gray-400">Nenhum estagiário ativo monitorado.</td>
-                  </tr>
-                ) : (
-                  activeInternsRh.map(({ intern, metrics }) => {
-                    const progressPercent = Math.min(100, Math.round((metrics.monthsWorked / Math.max(1, metrics.diffMonthsTotal)) * 100));
-                    return (
-                      <tr key={intern.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="p-3 font-medium text-gray-800">
-                          <div className="font-bold">{intern.name}</div>
-                          <div className="text-[10px] text-gray-400 font-normal">{intern.course || 'Sem curso'} • {intern.institution || 'Sem Inst.'}</div>
-                        </td>
-                        <td className="p-3 text-slate-600">
-                          <div>{formatDate(intern.startDate)} a {formatDate(intern.endDate)}</div>
-                          <div className="w-full bg-gray-200 h-1.5 rounded-full mt-1 overflow-hidden">
-                            <div className="bg-indigo-600 h-full animate-pulse" style={{ width: `${progressPercent}%` }}></div>
-                          </div>
-                          <div className="text-[9px] text-gray-400 mt-0.5">{metrics.timeRemainingDays > 0 ? `${metrics.timeRemainingDays} dias restantes` : 'Contrato encerrado'}</div>
-                        </td>
-                        <td className="p-3">
-                          {intern.lastReportDate ? (
-                            <div>
-                              <span>Último: {formatDate(intern.lastReportDate)}</span>
-                              {metrics.reportOverdue ? (
-                                <span className="bg-red-100 text-red-800 text-[9px] font-semibold px-1.5 py-0.5 rounded block w-fit mt-1">⚠️ Atrasado ({Math.round(metrics.reportAgeMonths)}m)</span>
-                              ) : (
-                                <span className="bg-green-100 text-green-800 text-[9px] font-semibold px-1.5 py-0.5 rounded block w-fit mt-1">Regular ({Math.round(metrics.reportAgeMonths)}m)</span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-red-500 font-bold block">⚠️ Nunca entregue</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-slate-700">
-                          <div className="font-semibold text-indigo-700">Acumulado: {metrics.recessAccrued.toFixed(1)} dias</div>
-                          <div className="text-[10px] text-slate-400">Gozados: {metrics.recessTaken} dias • <strong>Saldo: {metrics.recessBalance.toFixed(1)} dias</strong></div>
-                        </td>
-                        <td className="p-3">
-                          <div className="space-y-1">
-                            {!metrics.isAdmissionalComplete ? (
-                              <span className="bg-red-600 text-white text-[9px] font-black px-2 py-1 rounded block text-center uppercase tracking-wide animate-pulse shadow-sm" title="Fluxo Admissional Incompleto">
-                                ⚠️ Pendente ({metrics.uploadedDocsCount}/6)
-                              </span>
-                            ) : (
-                              <>
-                                {metrics.isExceededLegalLimit && (
-                                  <span className="bg-red-100 text-red-800 text-[9px] font-bold px-1.5 py-0.5 rounded block text-center">Contrato &gt; 24 meses (Ilegal)</span>
-                                )}
-                                {metrics.timeRemainingDays <= 30 && metrics.timeRemainingDays > 0 && (
-                                  <span className="bg-amber-100 text-amber-800 text-[9px] font-bold px-1.5 py-0.5 rounded block text-center">Fim próximo (&lt;30d)</span>
-                                )}
-                                {!metrics.isExceededLegalLimit && metrics.timeRemainingDays > 30 && (
-                                  <span className="bg-green-100 text-green-800 text-[9px] font-bold px-1.5 py-0.5 rounded block text-center">Regularizado</span>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3 whitespace-nowrap text-center">
-                          {metrics.isAdmissionalComplete ? (
-                            <button
-                              type="button"
-                              onClick={() => setViewingMinutaIntern(intern)}
-                              className="inline-flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-2.5 py-1.5 rounded-lg shadow-sm text-[10px] transition-colors"
-                              title="Clique para visualizar, baixar ou imprimir a minuta do contrato"
-                            >
-                              <FileText size={12} /> Gerar Minuta
-                            </button>
-                          ) : (
-                            <span className="text-[10px] text-gray-400 italic">Fluxo incompleto</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // ============================================================
   // PAINEL: Fluxo Admissional (Checklist e Upload)
   // ============================================================
   const renderAdmissionalSection = () => {
@@ -8585,7 +8417,6 @@ export default function App() {
     const accentIconClass = { blue: 'bg-blue-50 text-blue-700', teal: 'bg-teal-50 text-teal-700', indigo: 'bg-indigo-50 text-indigo-700', violet: 'bg-violet-50 text-violet-700' }[moduleAccent];
     const renderNavButton = (tab) => {
       const isActive = activeAdminTab === tab.id;
-      const badge = tab.id === 'rh' && pendingChatCount > 0 ? pendingChatCount : 0;
       return (
         <button
           key={tab.id}
@@ -8602,11 +8433,6 @@ export default function App() {
             <tab.icon size={18} className="shrink-0" aria-hidden="true" />
             <span className={c ? 'md:hidden' : ''}>{tab.label}</span>
           </div>
-          {badge > 0 && (
-            <span className={`bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${c ? 'md:absolute md:top-0.5 md:right-1 md:px-1 md:min-w-[16px] md:text-[9px]' : ''}`}>
-              {badge}
-            </span>
-          )}
         </button>
       );
     };
@@ -8831,9 +8657,14 @@ export default function App() {
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
                   </div>
                 }>
+                  {(visitedAdminTabs.has('geral_dashboard') || activeAdminTab === 'geral_dashboard') && (
+                  <div style={{ display: activeAdminTab === 'geral_dashboard' ? 'block' : 'none' }}>
+                    <DashboardGeralTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'geral_dashboard'} authorName={user?.user_metadata?.name || ''} onOpenPerson={openCadastro} />
+                  </div>
+                  )}
                   {(visitedAdminTabs.has('equipe') || activeAdminTab === 'equipe') && (
                   <div style={{ display: activeAdminTab === 'equipe' ? 'block' : 'none' }}>
-                    <EquipeTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'equipe'} onOpenPerson={(p) => openPersonIn(p, PERSON_TYPES[p.type].tab, PERSON_TYPES[p.type].module)} />
+                    <EquipeTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'equipe'} onOpenPerson={openCadastro} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('apuracao') || activeAdminTab === 'apuracao') && (
@@ -8891,11 +8722,6 @@ export default function App() {
                     <DossieTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('rh') || activeAdminTab === 'rh') && (
-                  <div style={{ display: activeAdminTab === 'rh' ? 'block' : 'none' }}>
-                    <AlertasRhTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onGenerateMinuta={setViewingMinutaIntern} />
-                  </div>
-                  )}
                   {(visitedAdminTabs.has('contratos') || activeAdminTab === 'contratos') && (
                   <div style={{ display: activeAdminTab === 'contratos' ? 'block' : 'none' }}>
                     <ContratosTab
@@ -8907,11 +8733,6 @@ export default function App() {
                       showProfessionals={!!BRANDING.showProfessionalsModule}
                       showEmployees={!!BRANDING.showEmployeesModule}
                     />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('aniversariantes') || activeAdminTab === 'aniversariantes') && (
-                  <div style={{ display: activeAdminTab === 'aniversariantes' ? 'block' : 'none' }}>
-                    <AniversariantesTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
                   </div>
                   )}
                   {(WORKSPACES[adminWorkspace]?.showFinanceModule ?? BRANDING.showFinanceModule ?? true) && (visitedAdminTabs.has('financeiro') || activeAdminTab === 'financeiro') && (
@@ -8987,11 +8808,6 @@ export default function App() {
                   {(visitedAdminTabs.has('clt_encerramento') || activeAdminTab === 'clt_encerramento') && (
                   <div style={{ display: activeAdminTab === 'clt_encerramento' ? 'block' : 'none' }}>
                     <EncerramentoFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_alertas') || activeAdminTab === 'clt_alertas') && (
-                  <div style={{ display: activeAdminTab === 'clt_alertas' ? 'block' : 'none' }}>
-                    <AlertasFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('freelance_freelancers') || activeAdminTab === 'freelance_freelancers') && (
