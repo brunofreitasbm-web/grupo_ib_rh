@@ -78,7 +78,7 @@ export default function PjDispatchConfigModal({
   const eligibleProfessionals = useMemo(() => {
     return production.map((row) => {
       const nfDoc = nfByProfessional?.get(row.professional.id);
-      const hasNf = Boolean(nfDoc);
+      const hasNf = Boolean(nfDoc) && nfDoc.meta?.status !== 'rejeitado'; // nota rejeitada precisa ser enviada de novo
       const isApproved = nfDoc?.meta?.status === 'aprovado';
       const hasEmail = Boolean(row.professional.email || row.professional.repEmail);
       const unitObj = unitConfigs.find((u) => u.id === row.professional.unitId);
@@ -228,7 +228,7 @@ export default function PjDispatchConfigModal({
         toast.success(`E-mails FaçaAmigos disparados com sucesso para ${sent} prestador(es)!`);
       }
       if (semEmail > 0) toast.warning(`${semEmail} prestador(es) sem e-mail.`);
-      if (erros > 0) toast.error(`Falha no envio para ${erros} prestador(es).`);
+      if (erros > 0) toast.error(`O aviso não foi enviado para ${erros} prestador(es). Tente de novo.`);
 
       if (onDispatched) onDispatched();
       onClose();

@@ -1,15 +1,16 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { Clock, Camera, Ban, Plus, X, Printer, Lock, Unlock, Loader2, AlertTriangle } from 'lucide-react';
+import { Clock, Camera, Ban, Plus, X, Printer, Lock, Unlock, Loader2, AlertTriangle, CalendarCheck } from 'lucide-react';
 import { supabase } from '../../supabase';
 import { createDebounced } from '../../utils/debounce';
 import {
-  mapEmployeeFromDb, EMPLOYEE_LIST_FIELDS,
-  mapTimeRecordFromDb, EMPLOYEE_TIME_RECORD_SELECT_FIELDS,
-  mapTimeAdjustmentFromDb, mapTimeAdjustmentToDb,
-  mapHolidayFromDb, getFriendlyDbErrorMessage, employeeRpcErrorMessage,
+  mapTimeAdjustmentToDb, getFriendlyDbErrorMessage, employeeRpcErrorMessage,
 } from '../../utils/mappings';
-import { computeMonth, minutesToHHMM, buildDayMarks, computeWorkedIntervals } from '../../utils/cltCalculations';
+import {
+  computeMonth, minutesToHHMM, buildDayMarks, computeWorkedIntervals,
+  suggestCycleAnchor, dateKeyBelem, addDays,
+} from '../../utils/cltCalculations';
+import { fetchCltMonthData, fetchCltPeriodData } from '../../utils/cltPayroll';
 import { TIME_RECORD_TYPES } from '../../config/cltConstants';
 import { getEmployeeDocumentHtml } from '../../utils/cltDocuments';
 import { openPrintWindow } from '../../utils/documentPrint';
@@ -26,7 +27,12 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
   const [records, setRecords] = useState([]);
   const [adjustments, setAdjustments] = useState([]);
   const [holidays, setHolidays] = useState([]);
+  const [occurrences, setOccurrences] = useState([]);
+  const [recent, setRecent] = useState({ records: [], adjustments: [] }); // últimos 60 dias, p/ conferir a escala
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [loadedMonth, setLoadedMonth] = useState('');
+  const requestRef = useRef(0);
   const [photoModal, setPhotoModal] = useState(null);
 
   const [showAdjustForm, setShowAdjustForm] = useState(false);
@@ -41,28 +47,40 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
   const [savingAdjust, setSavingAdjust] = useState(false);
 
   const [espelhoEmployeeId, setEspelhoEmployeeId] = useState('');
-  const [espelhoMonth, setEspelhoMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [espelhoMonth, setEspelhoMonth] = useState(() => dateKeyBelem(new Date().toISOString()).slice(0, 7));
   const [closingTimesheet, setClosingTimesheet] = useState(false);
+  const [fixingId, setFixingId] = useState(null);
 
+  // Carrega o mês inteiro (paginado). Antes vinham só as 500 batidas mais
+  // recentes e os meses anteriores apareciam cheios de faltas que não existiam.
   const fetchAll = useCallback(async () => {
+    if (!espelhoMonth) return;
+    const request = ++requestRef.current;
+    const today = dateKeyBelem(new Date().toISOString());
     try {
-      const [{ data: empData }, { data: recData }, { data: adjData }, { data: holData }] = await Promise.all([
-        supabase.from('employees').select(EMPLOYEE_LIST_FIELDS),
-        supabase.from('employee_time_records').select(EMPLOYEE_TIME_RECORD_SELECT_FIELDS).order('timestamp', { ascending: false }).limit(500),
-        supabase.from('employee_time_adjustments').select('*').order('created_at', { ascending: false }).limit(300),
-        supabase.from('holidays').select('*'),
+      const [month, period] = await Promise.all([
+        fetchCltMonthData(espelhoMonth, restrictedUnitIds),
+        fetchCltPeriodData(addDays(today, -60), today, restrictedUnitIds),
       ]);
-      if (empData) setEmployees(empData.map(mapEmployeeFromDb).filter((e) => !restrictedUnitIds.includes(e.unitId)));
-      if (recData) setRecords(recData.map(mapTimeRecordFromDb).filter((r) => !restrictedUnitIds.includes(r.unitId)));
-      if (adjData) setAdjustments(adjData.map(mapTimeAdjustmentFromDb).filter((a) => !restrictedUnitIds.includes(a.unitId)));
-      if (holData) setHolidays(holData.map(mapHolidayFromDb));
+      if (request !== requestRef.current) return; // já trocaram de mês
+      const newestFirst = (x, y) => String(y).localeCompare(String(x));
+      setEmployees(month.employees);
+      setRecords(month.records.filter((r) => !restrictedUnitIds.includes(r.unitId)).sort((x, y) => new Date(y.timestamp) - new Date(x.timestamp)));
+      setAdjustments(month.adjustments.filter((a) => !restrictedUnitIds.includes(a.unitId)).sort((x, y) => newestFirst(x.workDate, y.workDate)));
+      setHolidays(month.holidays);
+      setOccurrences(month.occurrences);
+      setRecent({ records: period.records, adjustments: period.adjustments });
+      setLoadedMonth(espelhoMonth);
+      setLoadError(false);
     } catch (err) {
+      if (request !== requestRef.current) return;
       console.error('Erro ao carregar ponto CLT:', err);
+      setLoadError(true);
       toast.error('Erro ao carregar dados de ponto.');
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
-  }, [restrictedUnitIds]);
+  }, [restrictedUnitIds, espelhoMonth]);
 
   useEffect(() => {
     const onRealtimeChange = createDebounced(() => fetchAll());
@@ -116,13 +134,51 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
   };
 
   const espelhoEmployee = employees.find((e) => e.id === espelhoEmployeeId) || null;
-  const espelhoResult = useMemo(() => {
-    if (!espelhoEmployee) return null;
-    return computeMonth({
-      employee: espelhoEmployee, records, adjustments, occurrences: [], holidays,
-      monthKey: espelhoMonth, toleranceMinutes: 5,
-    });
-  }, [espelhoEmployee, records, adjustments, holidays, espelhoMonth]);
+  const monthReady = !loadError && loadedMonth === espelhoMonth;
+  const computeFor = useCallback((employee) => computeMonth({
+    employee, records, adjustments, holidays,
+    occurrences: occurrences.filter((o) => o.employeeId === employee.id),
+    monthKey: espelhoMonth, toleranceMinutes: 5,
+  }), [records, adjustments, holidays, occurrences, espelhoMonth]);
+  const espelhoResult = useMemo(
+    () => (espelhoEmployee && monthReady ? computeFor(espelhoEmployee) : null),
+    [espelhoEmployee, monthReady, computeFor]
+  );
+
+  // Escalas que não combinam com o ponto: o RH confere e confirma a correção.
+  const scheduleWarnings = useMemo(() => {
+    if (!monthReady) return [];
+    return employeesOfUnit
+      .filter((e) => e.status !== 'desligado')
+      .map((employee) => ({ employee, issue: suggestCycleAnchor({ employee, ...recent }) }))
+      .filter((w) => w.issue);
+  }, [employeesOfUnit, recent, monthReady]);
+
+  const handleFixSchedule = async ({ employee, issue }) => {
+    const schedule = { ...employee.schedule, cycleAnchorDate: issue.suggestedAnchor };
+    const before = computeFor(employee).totals.absencesUnjustified;
+    const after = computeFor({ ...employee, schedule }).totals.absencesUnjustified;
+    const [y, m] = espelhoMonth.split('-');
+    if (!window.confirm(
+      `Corrigir a escala 12x36 de ${employee.name}?\n\n`
+      + `Dia inicial do ciclo: ${fmtDay(employee.schedule?.cycleAnchorDate)} → ${fmtDay(issue.suggestedAnchor)}\n`
+      + `Faltas injustificadas em ${m}/${y}: ${before} → ${after}\n\n`
+      + 'Os outros meses também serão recalculados. As batidas não são alteradas.'
+    )) return;
+    setFixingId(employee.id);
+    try {
+      const { data, error } = await supabase.from('employees').update({ schedule }).eq('id', employee.id).select('id');
+      if (error) throw error;
+      if (!data?.length) throw new Error('Nenhum cadastro foi alterado.');
+      toast.success('Escala corrigida.');
+      fetchAll();
+    } catch (err) {
+      console.error('Erro ao corrigir escala:', err);
+      toast.error(getFriendlyDbErrorMessage(err));
+    } finally {
+      setFixingId(null);
+    }
+  };
 
   const espelhoRowsForPrint = useMemo(() => {
     if (!espelhoResult || !espelhoEmployee) return [];
@@ -142,7 +198,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
         worked: minutesToHHMM(day.worked),
         extra50: minutesToHHMM(day.extra50),
         extra100: minutesToHHMM(day.extra100),
-        status: day.status === 'falta_injustificada' ? 'Falta injust.' : day.status === 'falta_justificada' ? 'Falta just.' : (day.expected.isRestDay ? 'DSR' : day.expected.isHoliday ? 'Feriado' : 'Normal'),
+        status: day.status === 'falta_injustificada' ? 'Falta injust.' : day.status === 'falta_justificada' ? 'Falta just.' : day.pendingExit ? 'Sem saída registrada' : day.inProgress ? 'Em andamento' : (day.expected.isRestDay ? 'DSR' : day.expected.isHoliday ? 'Feriado' : 'Normal'),
       };
     });
   }, [espelhoResult, espelhoEmployee, records, adjustments]);
@@ -176,6 +232,12 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
 
   const recordsOfSelectedEmployee = filteredRecords.filter((r) => r.employeeId === adjustForm.employeeId && r.workDate === adjustForm.workDate);
 
+  // O formulário lista as batidas do dia escolhido: garante que o mês dele esteja carregado.
+  const handleAdjustDate = (workDate) => {
+    setAdjustForm({ ...adjustForm, workDate, voidsRecordId: '' });
+    if (/^20\d{2}-\d{2}/.test(workDate)) setEspelhoMonth(workDate.slice(0, 7));
+  };
+
   if (loading) {
     return (
       <div className="flex justify-center items-center py-12">
@@ -190,7 +252,11 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
         <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
           <Clock size={20} className="text-indigo-600" /> Ponto Eletrônico
         </h2>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label className="text-[11px] text-gray-500 flex items-center gap-1.5 mr-2">
+            Mês
+            <input type="month" required value={espelhoMonth} onChange={(e) => e.target.value && setEspelhoMonth(e.target.value)} className="p-1.5 border border-gray-300 rounded-lg text-xs bg-white" />
+          </label>
           {[['registros', 'Registros'], ['ajustes', 'Ajustes'], ['espelho', 'Espelho']].map(([key, label]) => (
             <button
               key={key}
@@ -202,6 +268,41 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
           ))}
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="p-4 bg-red-50 border-b border-red-100 flex flex-wrap items-center gap-3 text-xs text-red-800">
+          <AlertTriangle size={16} className="shrink-0" />
+          <span className="flex-1 min-w-[220px]">Não foi possível carregar o ponto deste mês. Nenhuma falta foi calculada.</span>
+          <button onClick={fetchAll} className="font-semibold px-3 py-1.5 rounded-lg border border-red-200 bg-white hover:bg-red-50">Tentar de novo</button>
+        </div>
+      )}
+
+      {scheduleWarnings.length > 0 && (
+        <div className="p-4 bg-amber-50 border-b border-amber-100">
+          <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+            <AlertTriangle size={14} /> Escala para conferir ({scheduleWarnings.length})
+          </p>
+          <p className="text-[11px] text-amber-900 mt-0.5">Com a escala errada, o sistema mostra falta mesmo com o ponto batido.</p>
+          <ul className="mt-2 divide-y divide-amber-100">
+            {scheduleWarnings.map(({ employee, issue }) => (
+              <li key={employee.id} className="py-2 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                <span className="flex-1 min-w-[240px]">
+                  <strong>{employee.name}</strong> <span className="text-slate-500">({unitName(employee.unitId)})</span>: {warningText(issue)}
+                </span>
+                {issue.kind !== 'sem_escala' && issue.suggestedAnchor && (
+                  <button
+                    onClick={() => handleFixSchedule({ employee, issue })}
+                    disabled={fixingId === employee.id}
+                    className="px-3 py-1.5 font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {fixingId === employee.id ? <Loader2 size={13} className="animate-spin" /> : <CalendarCheck size={13} />} Corrigir escala
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {subTab === 'registros' && (
         <div className="overflow-x-auto">
@@ -219,7 +320,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
             </thead>
             <tbody className="divide-y divide-gray-100">
               {filteredRecords.length === 0 ? (
-                <tr><td colSpan={7} className="p-8 text-center text-gray-400">Nenhum registro de ponto ainda.</td></tr>
+                <tr><td colSpan={7} className="p-8 text-center text-gray-400">{loadError ? 'Registros não carregados.' : 'Nenhum registro de ponto neste mês.'}</td></tr>
               ) : (
                 filteredRecords.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50 transition-colors">
@@ -269,7 +370,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filteredAdjustments.length === 0 ? (
-                  <tr><td colSpan={5} className="p-8 text-center text-gray-400">Nenhum ajuste lançado.</td></tr>
+                  <tr><td colSpan={5} className="p-8 text-center text-gray-400">{loadError ? 'Ajustes não carregados.' : 'Nenhum ajuste neste mês.'}</td></tr>
                 ) : (
                   filteredAdjustments.map((a) => (
                     <tr key={a.id} className="hover:bg-slate-50 transition-colors">
@@ -300,11 +401,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
                 {employeesOfUnit.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
               </select>
             </div>
-            <div>
-              <label className="block text-[10px] font-medium text-gray-500 mb-1">Competência</label>
-              <input type="month" value={espelhoMonth} onChange={(e) => setEspelhoMonth(e.target.value)} className="p-2 border border-gray-300 rounded-lg text-xs" />
-            </div>
-            {espelhoEmployee && (
+            {espelhoResult && (
               <div className="flex gap-2 ml-auto">
                 <button onClick={handlePrintEspelho} className="px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5">
                   <Printer size={13} /> Imprimir Espelho
@@ -326,6 +423,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
                 <StatCard label="DSR perdidos" value={espelhoResult.totals.dsrLostDays} />
                 <StatCard label="Faltas injust." value={espelhoResult.totals.absencesUnjustified} />
                 <StatCard label="Faltas just." value={espelhoResult.totals.absencesJustified} />
+                <StatCard label="Sem saída" value={espelhoResult.totals.pendingExitDays} />
                 <StatCard label="Déficit" value={minutesToHHMM(espelhoResult.totals.deficit)} />
               </div>
 
@@ -345,7 +443,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {espelhoRowsForPrint.map((row) => (
-                      <tr key={row.date} className={row.status.startsWith('Falta') ? 'bg-red-50' : ''}>
+                      <tr key={row.date} className={row.status.startsWith('Falta') ? 'bg-red-50' : row.status.startsWith('Sem') ? 'bg-amber-50' : ''}>
                         <td className="p-2">{new Date(`${row.date}T00:00:00`).toLocaleDateString('pt-BR')}</td>
                         <td className="p-2">{row.entrada || '—'}</td>
                         <td className="p-2">{row.intervalo || '—'}</td>
@@ -379,7 +477,7 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
               </div>
               <div>
                 <label className="block text-[10px] font-medium text-gray-500 mb-1">Data trabalhada</label>
-                <input type="date" required value={adjustForm.workDate} onChange={(e) => setAdjustForm({ ...adjustForm, workDate: e.target.value })} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
+                <input type="date" required value={adjustForm.workDate} onChange={(e) => handleAdjustDate(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
               </div>
               <div>
                 <label className="block text-[10px] font-medium text-gray-500 mb-1">Tipo de ajuste</label>
@@ -427,6 +525,20 @@ export default function PontoFuncionariosTab({ filterUnit, restrictedUnitIds = [
       )}
     </div>
   );
+}
+
+const fmtDay = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('pt-BR') : 'não informado');
+
+function warningText(issue) {
+  if (issue.kind === 'ciclo_invertido') {
+    return `a escala não bate com o ponto. Nos últimos 60 dias, ${issue.workedOnRestDays} de ${issue.workedDays} dias batidos caíram na folga. Dia inicial sugerido: ${fmtDay(issue.suggestedAnchor)}.`;
+  }
+  if (issue.kind === 'sem_dia_inicial') {
+    return issue.suggestedAnchor
+      ? `escala 12x36 sem dia inicial. Sugestão pelas batidas: ${fmtDay(issue.suggestedAnchor)}.`
+      : 'escala 12x36 sem dia inicial. Informe a data no cadastro do funcionário.';
+  }
+  return `sem escala cadastrada, então faltas não são calculadas. Preencha a jornada no cadastro do funcionário.${issue.looks12x36 ? ' As batidas parecem 12x36.' : ''}`;
 }
 
 function StatCard({ label, value }) {

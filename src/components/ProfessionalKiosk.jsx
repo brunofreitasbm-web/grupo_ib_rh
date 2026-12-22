@@ -355,6 +355,7 @@ export default function ProfessionalKiosk({ unit, branding, onLogout }) {
         branding={branding}
         initialUnitId={unit.id}
         initialProfessionalId={selectedId}
+        viaKiosk
       />
     </div>
   );

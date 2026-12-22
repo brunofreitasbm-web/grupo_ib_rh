@@ -6,14 +6,45 @@ import { supabase } from '../supabase';
 import { BRANDING } from '../config/branding';
 import { sanitizeHtml } from './sanitizeHtml';
 import { escapeHtmlForDocument } from './helpers';
+import { mapProfessionalPresenceFromDb, PROFESSIONAL_PRESENCE_SELECT_FIELDS } from './mappings';
 
 export const fmtBRL = (v) =>
   (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+// Presença PJ do mês inteiro, paginada (o Supabase devolve no máximo 1000 linhas
+// por consulta). Base da Apuração PJ e dos repasses do Financeiro.
+export const fetchMonthPresence = async (monthKey) => {
+  const [y, m] = monthKey.split('-').map(Number);
+  const nextMonth = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('professional_presence')
+      .select(PROFESSIONAL_PRESENCE_SELECT_FIELDS)
+      .gte('timestamp', `${monthKey}-01T00:00:00`)
+      .lt('timestamp', `${nextMonth}-01T00:00:00`)
+      .order('timestamp', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return rows.map(mapProfessionalPresenceFromDb);
+};
 
 // NFSe pertence à competência quando o meta diz ou quando a chave segue
 // 'nf-AAAA-MM-...'.
 export const nfMatchesCompetencia = (doc, monthKey) =>
   doc?.meta?.competencia === monthKey || String(doc?.doc_key || '').startsWith(`nf-${monthKey}-`);
+
+// Situação do último aviso de NF: o link de envio vale até `expiresAt`. Avisos
+// antigos não guardavam a data; na época a validade era de 15 dias.
+export const invoiceLinkState = (notice, now = Date.now()) => {
+  if (!notice?.sentAt) return 'sem_aviso';
+  const expires = notice.expiresAt ? new Date(notice.expiresAt).getTime() : new Date(notice.sentAt).getTime() + 15 * 86400000;
+  return expires > now ? 'valido' : 'vencido';
+};
 
 // Abre um PDF em base64 (com ou sem prefixo data:) numa nova aba.
 export const openPdfBase64 = (base64Content) => {

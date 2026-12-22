@@ -147,7 +147,7 @@ export function computeWorkedIntervals(marks) {
   }
 
   const workedMinutes = intervals.reduce((sum, i) => sum + (new Date(i.end) - new Date(i.start)) / 60000, 0);
-  return { intervals, breakMinutes: Math.round(breakMinutes), workedMinutes: Math.round(workedMinutes), open, missingMarks };
+  return { intervals, breakMinutes: Math.round(breakMinutes), workedMinutes: Math.round(workedMinutes), open, onBreak, missingMarks };
 }
 
 // Minutos noturnos (22h–5h) e seu equivalente em "hora reduzida" (52min30s =
@@ -159,7 +159,7 @@ export function nightMinutes(intervals) {
     const end = new Date(interval.end);
     while (cursor < end) {
       const next = new Date(Math.min(end.getTime(), cursor.getTime() + 60000));
-      const hour = cursor.getHours();
+      const hour = (cursor.getUTCHours() + 21) % 24; // America/Belem (UTC-3, sem horário de verão), em qualquer fuso do navegador
       if (hour >= 22 || hour < 5) realMinutes += (next - cursor) / 60000;
       cursor = next;
     }
@@ -167,9 +167,12 @@ export function nightMinutes(intervals) {
   return { realMinutes: Math.round(realMinutes), reducedEquivalentMinutes: Math.round(realMinutes * (60 / 52.5)) };
 }
 
-export function computeDay({ employee, dateStr, marks, holidays = [], toleranceMinutes = 5, occurrences = [], countAbsence = true }) {
+export function computeDay({ employee, dateStr, marks, holidays = [], toleranceMinutes = 5, occurrences = [], countAbsence = true, inProgress = false }) {
   const expected = getExpectedSchedule(employee, dateStr, holidays);
-  const { intervals, breakMinutes, workedMinutes, open, missingMarks } = computeWorkedIntervals(marks);
+  const { intervals, breakMinutes, workedMinutes, open, onBreak, missingMarks } = computeWorkedIntervals(marks);
+  // Entrou (ou saiu para o intervalo) e não registrou a saída. No dia corrente
+  // é só jornada em andamento; em dia encerrado é marcação esquecida, nunca falta.
+  const pendingExit = !inProgress && (!!open || onBreak);
   const { realMinutes: nightRealMinutes, reducedEquivalentMinutes: nightReducedMinutes } = nightMinutes(intervals);
 
   const occurrence = occurrences.find((o) => dateStr >= o.startDate && dateStr <= (o.endDate || o.startDate));
@@ -187,7 +190,7 @@ export function computeDay({ employee, dateStr, marks, holidays = [], toleranceM
   } else if (!isAbsence && (countAbsence || marks.length > 0)) {
     const diff = workedMinutes - expected.expectedMinutes;
     if (diff > toleranceMinutes) extra50 = diff;
-    else if (diff < -toleranceMinutes) deficit = Math.abs(diff);
+    else if (diff < -toleranceMinutes && !inProgress) deficit = Math.abs(diff);
 
     if (marks.length && expected.start) {
       const firstEntry = marks.find((m) => m.type === 'entrada');
@@ -210,7 +213,7 @@ export function computeDay({ employee, dateStr, marks, holidays = [], toleranceM
     extra50: Math.round(extra50), extra100: Math.round(extra100), deficit: Math.round(deficit),
     lateMinutes, nightRealMinutes, nightReducedMinutes,
     missingBreak, breakShort, over2hExtra, isAbsence, absenceJustified,
-    open, missingMarks, status: isAbsence ? (absenceJustified ? 'falta_justificada' : 'falta_injustificada') : 'normal',
+    open, missingMarks, pendingExit, inProgress: inProgress && marks.length > 0, status: isAbsence ? (absenceJustified ? 'falta_justificada' : 'falta_injustificada') : 'normal',
   };
 }
 
@@ -242,10 +245,10 @@ export function computeMonth({ employee, records = [], adjustments = [], occurre
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = `${monthKey}-${String(d).padStart(2, '0')}`;
     const marks = buildDayMarks({ records, adjustments, employeeId: employee.id, dateStr });
-    // Falta só existe em dia já transcorrido (não futuro) e dentro do vínculo
-    // (após a admissão). Sem isso, dias futuros do mês corrente viram falta.
-    const countAbsence = dateStr <= today && (!employee.admissionDate || dateStr >= employee.admissionDate);
-    const day = computeDay({ employee, dateStr, marks, holidays, toleranceMinutes, occurrences, countAbsence });
+    // Falta só existe em dia já ENCERRADO (o dia de hoje ainda pode receber a
+    // batida) e dentro do vínculo (após a admissão).
+    const countAbsence = dateStr < today && (!employee.admissionDate || dateStr >= employee.admissionDate);
+    const day = computeDay({ employee, dateStr, marks, holidays, toleranceMinutes, occurrences, countAbsence, inProgress: dateStr === today });
     days.push(day);
     dailyIntervals.push({ date: dateStr, intervals: computeWorkedIntervals(marks).intervals });
   }
@@ -253,7 +256,7 @@ export function computeMonth({ employee, records = [], adjustments = [], occurre
   const totals = {
     workedMinutes: 0, extra50: 0, extra100: 0, nightReduced: 0, deficit: 0,
     absencesUnjustified: 0, absencesJustified: 0, medicalDays: 0, dsrLostDays: 0,
-    vacationDays: 0, hoursBankBalance: 0,
+    vacationDays: 0, hoursBankBalance: 0, pendingExitDays: 0,
   };
 
   // DSR perdido: agrupa por semana (dom-sáb) e verifica falta injustificada
@@ -266,6 +269,7 @@ export function computeMonth({ employee, records = [], adjustments = [], occurre
     totals.nightReduced += day.nightReducedMinutes;
     totals.deficit += day.deficit;
     if (day.status === 'falta_injustificada') totals.absencesUnjustified += 1;
+    if (day.pendingExit) totals.pendingExitDays += 1;
     if (day.status === 'falta_justificada') totals.absencesJustified += 1;
 
     const wd = weekdayOf(day.date);
@@ -287,6 +291,47 @@ export function computeMonth({ employee, records = [], adjustments = [], occurre
   violations.push(...interjornadaViolations(dailyIntervals).map((v) => ({ date: v.date, kind: 'interjornada', gapHours: v.gapHours })));
 
   return { days, totals, violations };
+}
+
+// ---------------------------------------------------------------------------
+// Escala x ponto
+// ---------------------------------------------------------------------------
+
+const CYCLE_MIN_DAYS = 5; // amostra mínima para sugerir algo
+const CYCLE_MIN_SHARE = 0.8; // coerência mínima com um ciclo de dia sim/dia não
+
+// Confere se a escala cadastrada combina com os dias batidos. No 12x36, um
+// ciclo com o dia inicial errado joga todo plantão para "folga" e gera falta no
+// dia vizinho. Só diagnostica e sugere: quem corrige é o RH.
+// Retorna null (tudo certo ou amostra insuficiente) ou { kind, ... }:
+//   'sem_escala'         sem jornada cadastrada (looks12x36: batidas alternadas)
+//   'sem_dia_inicial'    12x36 sem cycleAnchorDate
+//   'ciclo_invertido'    12x36 cujos dias batidos caem na folga
+export function suggestCycleAnchor({ employee, records = [], adjustments = [] }) {
+  const schedule = employee?.schedule || {};
+  const is12x36 = schedule.preset === '12x36';
+  const hasWeek = !!schedule.days && Object.keys(schedule.days).length > 0;
+  if (!is12x36 && hasWeek) return null;
+
+  const candidates = [...new Set(
+    [...records, ...adjustments]
+      .filter((m) => m.employeeId === employee?.id && m.type === 'entrada' && m.workDate)
+      .map((m) => m.workDate)
+  )].sort();
+  const dates = candidates.filter((dateStr) =>
+    buildDayMarks({ records, adjustments, employeeId: employee.id, dateStr }).some((m) => m.type === 'entrada'));
+
+  const parity = (d) => Math.abs(diffDays('2020-01-01', d)) % 2;
+  const groups = [dates.filter((d) => parity(d) === 0), dates.filter((d) => parity(d) === 1)];
+  const main = groups[0].length >= groups[1].length ? groups[0] : groups[1];
+  const coherent = dates.length >= CYCLE_MIN_DAYS && main.length / dates.length >= CYCLE_MIN_SHARE;
+  const suggestedAnchor = coherent ? main[0] : null;
+  const base = { workedDays: dates.length, suggestedAnchor };
+
+  if (!is12x36) return { kind: 'sem_escala', ...base, looks12x36: coherent };
+  if (!schedule.cycleAnchorDate) return { kind: 'sem_dia_inicial', ...base };
+  if (!coherent || parity(schedule.cycleAnchorDate) === parity(suggestedAnchor)) return null;
+  return { kind: 'ciclo_invertido', ...base, workedOnRestDays: main.length };
 }
 
 // ---------------------------------------------------------------------------

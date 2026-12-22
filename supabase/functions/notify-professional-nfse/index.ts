@@ -260,6 +260,8 @@ Deno.serve(async (req: Request) => {
     competencia?: string;
     professionalIds?: string[];
     items?: { professionalId: string; calculatedAmount?: number }[];
+    // Só gera o link (sem e-mail), para o RH mandar por WhatsApp.
+    linkItems?: { professionalId: string; calculatedAmount?: number }[];
   };
 
   try {
@@ -275,8 +277,10 @@ Deno.serve(async (req: Request) => {
 
   // Permite receber lista de items com amount ou lista simples de IDs
   const itemsMap = new Map<string, number>();
-  if (Array.isArray(body.items)) {
-    body.items.forEach((item) => {
+  const linkOnly = Array.isArray(body.linkItems);
+  const items = linkOnly ? body.linkItems : body.items;
+  if (Array.isArray(items)) {
+    items.forEach((item) => {
       if (item.professionalId) itemsMap.set(item.professionalId, Number(item.calculatedAmount) || 0);
     });
   } else if (Array.isArray(body.professionalIds)) {
@@ -307,7 +311,7 @@ Deno.serve(async (req: Request) => {
   const unitNameById = new Map((unitsData ?? []).map((u) => [u.id, u.name]));
 
   const byId = new Map((professionals ?? []).map((p) => [p.id, p]));
-  const results: { professionalId: string; status: string; message?: string }[] = [];
+  const results: { professionalId: string; status: string; message?: string; link?: string; expiresAt?: string }[] = [];
 
   for (const professionalId of professionalIds) {
     const professional = byId.get(professionalId);
@@ -321,7 +325,7 @@ Deno.serve(async (req: Request) => {
       .filter((e, idx, arr) => arr.indexOf(e) === idx)
       .map((email) => ({ email, name: professional.name || undefined }));
 
-    if (recipients.length === 0) {
+    if (!linkOnly && recipients.length === 0) {
       results.push({ professionalId, status: "sem_email", message: "Prestador sem e-mail cadastrado." });
       continue;
     }
@@ -335,8 +339,8 @@ Deno.serve(async (req: Request) => {
       const rawToken = toHex(rawTokenBytes);
       const tokenHashBytes = await sha256Bytes(rawToken);
 
-      // Validade: 15 dias para envio da NF
-      const expiresAt = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString();
+      // Validade: 45 dias, para cobrir o fechamento do mês e eventuais atrasos
+      const expiresAt = new Date(Date.now() + 45 * 24 * 60 * 60 * 1000).toISOString();
 
       // Grava token no banco
       const { error: tokenError } = await admin.from("professional_invoice_tokens").insert({
@@ -348,23 +352,28 @@ Deno.serve(async (req: Request) => {
       });
 
       if (tokenError) {
+        // Sem o token gravado o link não abre: não envia e-mail com link morto.
         console.error(`[notify-professional-nfse] Erro ao gravar token para ${professionalId}:`, tokenError);
+        results.push({ professionalId, status: "erro", message: "Não foi possível gerar o link de envio." });
+        continue;
       }
 
       // 2. Monta o link público com o token
       const uploadLink = `${APP_PUBLIC_URL}/pj/nf/${rawToken}`;
       const unitName = unitNameById.get(professional.unit_id) || "";
 
-      // 3. Monta e envia o e-mail FaçaAmigos
-      const { subject, htmlContent } = buildFacaAmigosEmail({
-        professionalName: professional.name || "Prestador",
-        competencia,
-        calculatedAmount,
-        uploadLink,
-        unitName,
-      });
+      // 3. Monta e envia o e-mail FaçaAmigos (exceto quando o RH só pediu o link)
+      if (!linkOnly) {
+        const { subject, htmlContent } = buildFacaAmigosEmail({
+          professionalName: professional.name || "Prestador",
+          competencia,
+          calculatedAmount,
+          uploadLink,
+          unitName,
+        });
 
-      await sendBrevoEmail(recipients, subject, htmlContent);
+        await sendBrevoEmail(recipients, subject, htmlContent);
+      }
 
       // 4. Registra aviso em professional_documents
       await admin.from("professional_documents").upsert({
@@ -376,12 +385,16 @@ Deno.serve(async (req: Request) => {
           competencia,
           calculatedAmount,
           sentAt: new Date().toISOString(),
-          sentTo: recipients.map((r) => r.email),
+          sentTo: linkOnly ? [] : recipients.map((r) => r.email),
+          canal: linkOnly ? "link" : "email",
+          expiresAt,
           status: "enviado",
         },
       });
 
-      results.push({ professionalId, status: "enviado" });
+      results.push(linkOnly
+        ? { professionalId, status: "link", link: uploadLink, expiresAt }
+        : { professionalId, status: "enviado", expiresAt });
     } catch (err) {
       console.error(`[notify-professional-nfse] Erro ao processar prestador ${professionalId}:`, err);
       results.push({ professionalId, status: "erro", message: err instanceof Error ? err.message : String(err) });

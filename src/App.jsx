@@ -97,7 +97,6 @@ const ConformidadeFreelanceTab = lazyWithRetry(() => import('./components/tabs/C
 import BiometricEnrollment from './components/BiometricEnrollment';
 import ProfessionalKiosk from './components/ProfessionalKiosk';
 import EmployeeKiosk from './components/EmployeeKiosk';
-import NfseUploadModal from './components/NfseUploadModal';
 import RecuperarSenha from './components/RecuperarSenha';
 import PublicPayrollUploadModal from './components/PublicPayrollUploadModal';
 import { createDebounced, isAuditRecordEvent } from './utils/debounce';
@@ -287,7 +286,6 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentView, toggleSidebar]);
-  const [showGlobalNfseModal, setShowGlobalNfseModal] = useState(false);
 
   // Pré-carrega os modelos de biometria facial assim que o app monta, para que
   // o cadastro público (onde o upload da foto tem só 20s de orçamento total)
@@ -727,7 +725,6 @@ export default function App() {
     { active: !!viewDocBase64, back: () => setViewDocBase64(null) },
     { active: !!selectedRecordPhoto, back: () => setSelectedRecordPhoto(null) },
     { active: showOccurrenceModal, back: () => setShowOccurrenceModal(false) },
-    { active: showGlobalNfseModal, back: () => setShowGlobalNfseModal(false) },
     { active: showPublicPayrollModal, back: () => setShowPublicPayrollModal(false) },
     { active: currentView === 'admin' && isOmnibarOpen, back: () => setIsOmnibarOpen(false) },
     { active: currentView === 'admin' && activeAdminTab !== adminHomeTab, back: () => setActiveAdminTab(adminHomeTab) },
@@ -3624,26 +3621,16 @@ export default function App() {
                   </div>
 
                   <div className="border-t border-gray-100 pt-4 mt-2 space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowGlobalNfseModal(true)}
-                      className="w-full p-3.5 border-2 border-emerald-300 rounded-xl bg-emerald-50/70 hover:bg-emerald-100 hover:border-emerald-500 transition-all flex items-center justify-between text-left group shadow-sm"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-emerald-600 text-white rounded-lg group-hover:scale-105 transition-all shadow-sm">
-                          <FileText size={18} />
-                        </div>
-                        <div>
-                          <h4 className="font-bold text-emerald-900 text-xs">
-                            <span>Enviar NFSe (Nota Fiscal PDF)</span>
-                          </h4>
-                          <p className="text-[10px] text-emerald-700">Upload mensal da NFSe para repasse</p>
-                        </div>
+                    {/* Sem identificação não dá para gravar a nota: o envio é pelo link do RH ou dentro do tablet da unidade. */}
+                    <div className="w-full p-3.5 border border-emerald-200 rounded-xl bg-emerald-50/70 flex items-start gap-3 text-left">
+                      <div className="p-2 bg-emerald-600 text-white rounded-lg shrink-0">
+                        <FileText size={18} />
                       </div>
-                      <span className="text-emerald-700 font-bold text-xs bg-white border border-emerald-300 py-1 px-2.5 rounded-lg group-hover:bg-emerald-600 group-hover:text-white transition-all shadow-sm flex items-center gap-1">
-                        <Upload size={12} /> Enviar &rarr;
-                      </span>
-                    </button>
+                      <div>
+                        <h4 className="font-bold text-emerald-900 text-xs">Como enviar sua nota fiscal</h4>
+                        <p className="text-[11px] text-emerald-800 mt-0.5">Abra o link que o RH mandou por e-mail ou WhatsApp. Se ele venceu ou não chegou, peça um novo ao RH. Você também pode enviar pelo tablet: escolha a unidade acima.</p>
+                      </div>
+                    </div>
 
                     {BRANDING.showProfessionalSelfRegistration && (
                       <button
@@ -9244,12 +9231,6 @@ export default function App() {
           onSelectAction={handleOmnibarAction}
         />
       )}
-
-      <NfseUploadModal
-        isOpen={showGlobalNfseModal}
-        onClose={() => setShowGlobalNfseModal(false)}
-        branding={BRANDING}
-      />
 
       <PublicPayrollUploadModal
         isOpen={showPublicPayrollModal}

@@ -3,7 +3,7 @@ import { useBackLayers } from '../../hooks/useBackHandler';
 import { Timer, Printer, Download, FileText, Building2, Upload, Eye, Trash2, CheckCircle2, Plus, DollarSign, Calendar, Tag, AlertCircle } from 'lucide-react';
 import { supabase } from '../../supabase';
 import { createDebounced, isAuditRecordEvent } from '../../utils/debounce';
-import { mapInternFromDb, mapRecordFromDb, mapUnitFromDb, INTERN_SELECT_FIELDS, mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS, mapProfessionalPresenceFromDb, PROFESSIONAL_PRESENCE_SELECT_FIELDS } from '../../utils/mappings';
+import { mapInternFromDb, mapRecordFromDb, mapUnitFromDb, INTERN_SELECT_FIELDS, mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS } from '../../utils/mappings';
 import { BRANDING } from '../../config/branding';
 import { dailyPayRate, absenceDeduction, payAfterAbsences, autoAbsenceDates, occurrenceCoveredDates, dateKeyBelem } from '../../utils/cltCalculations';
 import { calculateProfessionalProduction } from '../../utils/hoursCalculations';
@@ -11,8 +11,9 @@ import { internPunctualityOccurrences, punctualityDeduction, INTERN_TOLERANCE_MI
 import { internShift } from '../../config/shoppingHours';
 import PublicPayrollUploadModal from '../PublicPayrollUploadModal';
 import PayrollPdfViewerModal from '../PayrollPdfViewerModal';
+import NfseUploadModal from '../NfseUploadModal';
 import { toast } from 'sonner';
-import { fmtBRL, nfMatchesCompetencia, openPdfBase64, printPayrollDocument } from '../../utils/payrollShared';
+import { fmtBRL, nfMatchesCompetencia, openPdfBase64, printPayrollDocument, fetchMonthPresence } from '../../utils/payrollShared';
 import { escapeHtmlForDocument as esc } from '../../utils/helpers';
 import FolhaCltPanel from '../finance/FolhaCltPanel';
 
@@ -36,10 +37,12 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
   const [viewingPjPdfDocKey, setViewingPjPdfDocKey] = useState(null);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [viewingPayrollDoc, setViewingPayrollDoc] = useState(null);
+  const [showNfseModal, setShowNfseModal] = useState(false);
 
   // Botão/gesto voltar do celular: fecha a subtela mais interna (ver hooks/useBackHandler).
   useBackLayers([
     { active: !!viewingPayrollDoc, back: () => setViewingPayrollDoc(null) },
+    { active: showNfseModal, back: () => setShowNfseModal(false) },
     { active: isUploadModalOpen, back: () => setIsUploadModalOpen(false) },
     { active: activeSubTab !== 'estagiarios', back: () => setActiveSubTab('estagiarios') }
   ]);
@@ -163,26 +166,13 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
           .select('professional_id, doc_key, meta, created_at')
           .order('created_at', { ascending: false });
 
-        // Presença do mês (paginada) para ratear o contrato pela mesma regra da
-        // Apuração de Produção (calculateProfessionalProduction).
-        const presenceData = [];
-        for (let from = 0; ; from += 1000) {
-          const { data: page, error: pageErr } = await supabase
-            .from('professional_presence')
-            .select(PROFESSIONAL_PRESENCE_SELECT_FIELDS)
-            .gte('timestamp', monthStart)
-            .lt('timestamp', monthEnd)
-            .order('timestamp', { ascending: true })
-            .order('id', { ascending: true })
-            .range(from, from + 999);
-          if (pageErr) throw pageErr;
-          presenceData.push(...(page || []));
-          if (!page || page.length < 1000) break;
-        }
+        // Presença do mês para ratear o contrato pela mesma regra da Apuração
+        // de Produção (calculateProfessionalProduction).
+        const presenceData = await fetchMonthPresence(filterFinanceMonth);
 
         if (profsData) setProfessionals(profsData.map(mapProfessionalFromDb).filter(p => !restrictedUnitIds.includes(p.unitId)));
         if (pjDocsData) setPjDocs(pjDocsData || []);
-        setPjPresence(presenceData.map(mapProfessionalPresenceFromDb).filter(r => !restrictedUnitIds.includes(r.unitId)));
+        setPjPresence(presenceData.filter(r => !restrictedUnitIds.includes(r.unitId)));
       }
 
       await fetchPayrolls();
@@ -1028,6 +1018,12 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
                 onChange={(e) => setFilterFinanceMonth(e.target.value)}
                 className="p-1.5 border border-gray-300 rounded-lg text-xs bg-white font-medium"
               />
+              <button
+                onClick={() => setShowNfseModal(true)}
+                className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-3 rounded-lg text-xs"
+              >
+                <Upload size={14} /> Lançar nota recebida
+              </button>
             </div>
 
             <div className="flex items-center gap-4 text-xs">
@@ -1182,6 +1178,14 @@ export default function FinanceiroTab({ filterUnit, restrictedUnitIds = [] }) {
         onClose={() => setIsUploadModalOpen(false)}
         units={units}
         initialUnitId={uploadUnitTarget}
+      />
+
+      {/* Nota de PJ recebida por fora (WhatsApp, e-mail) */}
+      <NfseUploadModal
+        isOpen={showNfseModal}
+        initialCompetencia={filterFinanceMonth}
+        branding={BRANDING}
+        onClose={() => { setShowNfseModal(false); fetchData(); }}
       />
 
       {/* MODAL DE VISUALIZAÇÃO INTEGRADA DE PDF */}

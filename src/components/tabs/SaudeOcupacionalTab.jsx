@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { Stethoscope, Plus, X, Upload, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Stethoscope, Plus, X, Upload, AlertCircle, CheckCircle2, Pencil, Trash2 } from 'lucide-react';
 import { supabase } from '../../supabase';
 import {
   mapEmployeeFromDb, EMPLOYEE_LIST_FIELDS,
@@ -9,6 +9,9 @@ import {
 import { asoValidUntil } from '../../utils/cltCalculations';
 import { EXAM_TYPES } from '../../config/cltConstants';
 import { toast } from 'sonner';
+
+const fmtDay = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('pt-BR') : 'N/A');
+const EMPTY_FORM = { employeeId: '', examType: 'periodico', examDate: '', riskGrade: 2, result: 'apto', doctorName: '', doctorCrm: '', restrictions: '' };
 
 function ageAt(birthdate, atDate) {
   if (!birthdate) return 99;
@@ -32,7 +35,8 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
   useBackLayers([
     { active: showForm, back: () => setShowForm(false) }
   ]);
-  const [form, setForm] = useState({ employeeId: '', examType: 'periodico', examDate: '', riskGrade: 2, result: 'apto', doctorName: '', doctorCrm: '', restrictions: '' });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const fetchAll = useCallback(async () => {
@@ -75,21 +79,52 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
 
     setSaving(true);
     try {
-      const { error } = await supabase.from('employee_medical_exams').insert([mapMedicalExamToDb({
+      const payload = mapMedicalExamToDb({
         employeeId: form.employeeId, examType: form.examType, examDate: form.examDate, validUntil,
         result: form.result, riskGrade: form.riskGrade, doctorName: form.doctorName, doctorCrm: form.doctorCrm,
         restrictions: form.restrictions,
-      })]);
+        docKey: form.docKey,
+      });
+      const table = supabase.from('employee_medical_exams');
+      const { data, error } = await (editingId ? table.update(payload).eq('id', editingId) : table.insert([payload])).select('id');
       if (error) throw error;
-      toast.success('Exame registrado com sucesso.');
+      if (!data?.length) throw new Error('Nenhum exame foi alterado.');
+      toast.success(editingId ? 'Exame corrigido.' : 'Exame registrado com sucesso.');
       setShowForm(false);
-      setForm({ employeeId: '', examType: 'periodico', examDate: '', riskGrade: 2, result: 'apto', doctorName: '', doctorCrm: '', restrictions: '' });
+      setForm(EMPTY_FORM);
+      setEditingId(null);
       fetchAll();
     } catch (err) {
       console.error('Erro ao registrar exame:', err);
       toast.error(getFriendlyDbErrorMessage(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openNew = () => { setEditingId(null); setForm(EMPTY_FORM); setShowForm(true); };
+
+  const openEdit = (exam) => {
+    setEditingId(exam.id);
+    setForm({
+      ...EMPTY_FORM, ...exam,
+      riskGrade: exam.riskGrade || 2, doctorName: exam.doctorName || '', doctorCrm: exam.doctorCrm || '', restrictions: exam.restrictions || '',
+    });
+    setShowForm(true);
+  };
+
+  const handleDelete = async (exam) => {
+    const type = EXAM_TYPES.find((t) => t.key === exam.examType)?.label || exam.examType;
+    if (!window.confirm(`Apagar o exame "${type}" de ${employeeName(exam.employeeId)}, feito em ${fmtDay(exam.examDate)}?\n\nEsta ação não pode ser desfeita.`)) return;
+    try {
+      const { data, error } = await supabase.from('employee_medical_exams').delete().eq('id', exam.id).select('id');
+      if (error) throw error;
+      if (!data?.length) throw new Error('Nenhum exame foi apagado.');
+      toast.success('Exame apagado.');
+      fetchAll();
+    } catch (err) {
+      console.error('Erro ao apagar exame:', err);
+      toast.error(getFriendlyDbErrorMessage(err));
     }
   };
 
@@ -107,7 +142,7 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
         <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
           <Stethoscope size={20} className="text-indigo-600" /> Saúde Ocupacional (ASO / PCMSO)
         </h2>
-        <button onClick={() => setShowForm(true)} className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5">
+        <button onClick={openNew} className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5">
           <Plus size={14} /> Registrar Exame
         </button>
       </div>
@@ -122,11 +157,12 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
               <th className="p-3 font-semibold">Validade</th>
               <th className="p-3 font-semibold">Resultado</th>
               <th className="p-3 font-semibold">Status</th>
+              <th className="p-3 font-semibold text-right">Ações</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {filteredExams.length === 0 ? (
-              <tr><td colSpan={6} className="p-8 text-center text-gray-400">Nenhum exame registrado.</td></tr>
+              <tr><td colSpan={7} className="p-8 text-center text-gray-400">Nenhum exame registrado.</td></tr>
             ) : (
               filteredExams.map((x) => {
                 const status = examStatus(x);
@@ -134,8 +170,8 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
                   <tr key={x.id} className="hover:bg-slate-50 transition-colors">
                     <td className="p-3 font-semibold text-gray-800">{employeeName(x.employeeId)}</td>
                     <td className="p-3 text-gray-600">{EXAM_TYPES.find((t) => t.key === x.examType)?.label || x.examType}</td>
-                    <td className="p-3 text-gray-600">{x.examDate}</td>
-                    <td className="p-3 text-gray-600">{x.validUntil || 'N/A'}</td>
+                    <td className="p-3 text-gray-600">{fmtDay(x.examDate)}</td>
+                    <td className="p-3 text-gray-600">{fmtDay(x.validUntil)}</td>
                     <td className="p-3 text-gray-600">
                       {x.result === 'apto' ? <span className="flex items-center gap-1 text-emerald-700"><CheckCircle2 size={12} /> Apto</span>
                         : x.result === 'inapto' ? <span className="flex items-center gap-1 text-red-700"><AlertCircle size={12} /> Inapto</span>
@@ -143,6 +179,12 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
                     </td>
                     <td className="p-3">
                       <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${status.color}`}>{status.label}</span>
+                    </td>
+                    <td className="p-3">
+                      <div className="flex justify-end gap-1.5">
+                        <button onClick={() => openEdit(x)} className="p-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg" title="Editar exame" aria-label="Editar exame"><Pencil size={14} /></button>
+                        <button onClick={() => handleDelete(x)} className="p-2 bg-red-50 text-red-700 hover:bg-red-100 rounded-lg" title="Apagar exame" aria-label="Apagar exame"><Trash2 size={14} /></button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -156,7 +198,7 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl p-5 w-full max-w-md relative">
             <button onClick={() => setShowForm(false)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600"><X size={18} /></button>
-            <h3 className="text-sm font-bold text-gray-800 mb-4">Registrar Exame Ocupacional</h3>
+            <h3 className="text-sm font-bold text-gray-800 mb-4">{editingId ? 'Editar Exame Ocupacional' : 'Registrar Exame Ocupacional'}</h3>
             <form onSubmit={handleSubmit} className="space-y-3">
               <div>
                 <label className="block text-[10px] font-medium text-gray-500 mb-1">Funcionário</label>
@@ -201,7 +243,7 @@ export default function SaudeOcupacionalTab({ filterUnit, restrictedUnitIds = []
                 <textarea placeholder="Restrições" rows={2} value={form.restrictions} onChange={(e) => setForm({ ...form, restrictions: e.target.value })} className="w-full p-2 border border-gray-300 rounded-lg text-xs" />
               )}
               <button type="submit" disabled={saving} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg text-xs disabled:opacity-50">
-                {saving ? 'Salvando...' : 'Registrar'}
+                {saving ? 'Salvando...' : editingId ? 'Salvar alterações' : 'Registrar'}
               </button>
             </form>
           </div>
