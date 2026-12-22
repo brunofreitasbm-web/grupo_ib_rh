@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
+import useFocusPerson from '../../hooks/useFocusPerson';
 import { Users, Plus, Pencil, Trash2, Save, X, KeyRound, ShieldCheck, Loader2, Copy, Check } from 'lucide-react';
 import { supabase } from '../../supabase';
 import { createDebounced } from '../../utils/debounce';
@@ -34,7 +35,7 @@ const emptyForm = {
   contractStart: '', contractEnd: '', contractNotes: '', active: true,
 };
 
-export default function ProfissionaisTab({ filterUnit, restrictedUnitIds = [], units = [] }) {
+export default function ProfissionaisTab({ filterUnit, restrictedUnitIds = [], units = [], focus }) {
   const [professionals, setProfessionals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showManage, setShowManage] = useState(false);
@@ -99,6 +100,7 @@ export default function ProfissionaisTab({ filterUnit, restrictedUnitIds = [], u
     setForm({ ...emptyForm, ...p });
     setShowManage(true);
   };
+  useFocusPerson(focus, professionals, openEdit);
 
   const handleValidateRegistration = async (p) => {
     if (!window.confirm(`Validar o cadastro de "${p.name}"? Após validado, será possível definir o PIN e liberar o registro de presença.`)) return;

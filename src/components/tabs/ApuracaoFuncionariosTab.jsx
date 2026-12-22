@@ -1,24 +1,29 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { ClipboardList, Printer, Download, AlertTriangle } from 'lucide-react';
+import { Printer, Download, AlertTriangle } from 'lucide-react';
 import { fetchCltMonthData, buildCltRows } from '../../utils/cltPayroll';
 import { getEmployeeDocumentHtml, buildApuracaoCsv } from '../../utils/cltDocuments';
 import { openPrintWindow } from '../../utils/documentPrint';
+import { fmtBRL } from '../../utils/payrollShared';
 import { BRANDING } from '../../config/branding';
 import { toast } from 'sonner';
 
 // Apuração mensal de eventos (faltas, HE, adicional noturno, DSR) para a
 // contabilidade. Deliberadamente NÃO calcula INSS/IRRF/FGTS/rescisão — ver
 // aviso fixo abaixo e no template apuracao_mensal (cltDocuments.js).
-export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds = [], units = [] }) {
+// Bloco CLT da Apuração Mensal (ApuracaoGeralTab): o mês vem de fora e o total
+// volta por onSummary.
+export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds = [], units = [], monthKey, onSummary }) {
   const [employees, setEmployees] = useState([]);
   const [records, setRecords] = useState([]);
   const [adjustments, setAdjustments] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [occurrences, setOccurrences] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [monthKey, setMonthKey] = useState(new Date().toISOString().slice(0, 7));
+  const [failed, setFailed] = useState(false);
 
   const fetchAll = useCallback(async () => {
+    setLoading(true);
+    setFailed(false);
     try {
       const data = await fetchCltMonthData(monthKey, restrictedUnitIds);
       setEmployees(data.employees);
@@ -29,6 +34,7 @@ export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds 
     } catch (err) {
       console.error('Erro ao carregar apuração mensal:', err);
       toast.error('Erro ao carregar dados de apuração.');
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -40,6 +46,13 @@ export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds 
     () => buildCltRows({ employees, records, adjustments, holidays, occurrences }, monthKey, filterUnit),
     [employees, records, adjustments, holidays, occurrences, monthKey, filterUnit]
   );
+
+  const total = useMemo(() => rows.reduce((sum, r) => sum + r.payAfterAbsences, 0), [rows]);
+  useEffect(() => {
+    if (!onSummary) return;
+    if (failed) onSummary({ error: true });
+    else if (!loading) onSummary({ count: rows.length, total });
+  }, [onSummary, loading, failed, rows, total]);
 
   const unitName = (id) => units.find((u) => u.id === id)?.name || '—';
 
@@ -70,14 +83,19 @@ export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds 
     );
   }
 
+  if (failed) {
+    return (
+      <div className="p-6 text-center text-xs text-red-700">
+        Não foi possível carregar a apuração CLT.{' '}
+        <button onClick={fetchAll} className="font-semibold underline">Tentar de novo</button>
+      </div>
+    );
+  }
+
   return (
-    <div className="bg-white rounded-xl shadow-md overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-          <ClipboardList size={20} className="text-indigo-600" /> Apuração Mensal de Eventos
-        </h2>
+    <div>
+      <div className="p-3 border-b border-gray-100 flex items-center justify-end flex-wrap gap-2">
         <div className="flex items-center gap-2">
-          <input type="month" value={monthKey} onChange={(e) => setMonthKey(e.target.value)} className="p-2 border border-gray-300 rounded-lg text-xs" />
           <button onClick={handlePrint} className="px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5">
             <Printer size={13} /> Imprimir
           </button>
@@ -110,11 +128,12 @@ export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds 
               <th className="p-3 font-semibold">Noturno</th>
               <th className="p-3 font-semibold">DSR Perdidos</th>
               <th className="p-3 font-semibold text-right">Desconto Faltas</th>
+              <th className="p-3 font-semibold text-right">Valor após faltas</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {rows.length === 0 ? (
-              <tr><td colSpan={10} className="p-8 text-center text-gray-400">Nenhum funcionário ativo para apurar.</td></tr>
+              <tr><td colSpan={11} className="p-8 text-center text-gray-400">Nenhum funcionário ativo para apurar.</td></tr>
             ) : (
               rows.map((r) => (
                 <tr key={r.id} className="hover:bg-slate-50 transition-colors">
@@ -128,7 +147,10 @@ export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds 
                       </>
                     ) : <span className="text-gray-400 italic">Sem salário cadastrado</span>}
                   </td>
-                  <td className="p-3 text-gray-600">{r.absencesUnjustified}</td>
+                  <td className="p-3 text-gray-600">
+                    {r.absencesUnjustified}
+                    {r.pendingExitDays > 0 && <div className="text-[9px] text-amber-700">{r.pendingExitDays} dia(s) sem saída</div>}
+                  </td>
                   <td className="p-3 text-gray-600">{r.absencesJustified}</td>
                   <td className="p-3 text-gray-600">{r.extra50}</td>
                   <td className="p-3 text-gray-600">{r.extra100}</td>
@@ -139,10 +161,19 @@ export default function ApuracaoFuncionariosTab({ filterUnit, restrictedUnitIds 
                       ? `- ${r.absenceDeductionValue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`
                       : <span className="text-gray-400 italic font-normal">—</span>}
                   </td>
+                  <td className="p-3 text-right font-bold text-gray-900">{fmtBRL(r.payAfterAbsences)}</td>
                 </tr>
               ))
             )}
           </tbody>
+          {rows.length > 0 && (
+            <tfoot>
+              <tr className="bg-gray-50 border-t border-gray-200 font-semibold text-gray-700">
+                <td className="p-3" colSpan={10}>Total CLT</td>
+                <td className="p-3 text-right text-indigo-900 font-extrabold">{fmtBRL(total)}</td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
     </div>

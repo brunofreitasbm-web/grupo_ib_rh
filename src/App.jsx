@@ -6,9 +6,7 @@ import {
   Users, Plus, Pencil, Trash2, Save, Crosshair, Building2, Timer,
   Camera, Video, Check, Eye, Trash, Upload, Printer, Calendar, FolderOpen, Search,
   ScanFace, RefreshCw, CheckCircle2, AlertCircle, Sparkles, GraduationCap, Briefcase, UserCheck,
-  PanelLeftClose, PanelLeftOpen, LayoutDashboard, ClipboardList, TrendingUp, Wallet, Bell,
-  CalendarCheck, Receipt, Calculator, Palmtree, Stethoscope, UserMinus, Scale, Cake, UserSearch, FileSignature,
-  Settings, ChevronRight, CalendarDays
+  PanelLeftClose, PanelLeftOpen, ChevronRight,
 } from 'lucide-react';
 import { getFaceDescriptor, getMirroredFaceDescriptor, compareFaces, loadModels, toCanvasOrImage } from './utils/faceBiometrics';
 import {
@@ -47,6 +45,8 @@ import { supabase } from './supabase';
 import Omnibar from './components/Omnibar';
 import ErrorBoundary from './components/ErrorBoundary';
 import lazyWithRetry from './utils/lazyWithRetry';
+import { GENERAL_NAV, MODULE_NAV, SYSTEM_NAV, HOME_TAB, isGeneralTab, restoreNav } from './config/adminNav';
+import { PERSON_TYPES } from './utils/teamRoster';
 import { toast } from 'sonner';
 // Abas administrativas carregadas sob demanda (code-splitting): reduz o bundle
 // inicial para usuários que só usam o quiosque de ponto (ex.: estagiários).
@@ -54,6 +54,10 @@ import { toast } from 'sonner';
 const DashboardTab = INTERNS_DASHBOARD_ENABLED
   ? lazyWithRetry(() => import('./components/tabs/DashboardTab'))
   : null;
+// Seção "Geral": CLT, estágio e PJ na mesma tela.
+const EquipeTab = lazyWithRetry(() => import('./components/tabs/EquipeTab'));
+const ApuracaoGeralTab = lazyWithRetry(() => import('./components/tabs/ApuracaoGeralTab'));
+const FeriasTab = lazyWithRetry(() => import('./components/tabs/FeriasTab'));
 const FrequenciaTab = lazyWithRetry(() => import('./components/tabs/FrequenciaTab'));
 const EscalaTab = lazyWithRetry(() => import('./components/tabs/EscalaTab'));
 const EstagiariosTab = lazyWithRetry(() => import('./components/tabs/EstagiariosTab'));
@@ -73,7 +77,6 @@ const BancoTalentosTab = lazyWithRetry(() => import('./components/tabs/BancoTale
 const DashboardProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DashboardProfissionaisTab'));
 const ProfissionaisTab = lazyWithRetry(() => import('./components/tabs/ProfissionaisTab'));
 const PresencaProfissionaisTab = lazyWithRetry(() => import('./components/tabs/PresencaProfissionaisTab'));
-const ProducaoProfissionaisTab = lazyWithRetry(() => import('./components/tabs/ProducaoProfissionaisTab'));
 const DocumentosProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DocumentosProfissionaisTab'));
 // Abas do módulo Funcionários CLT (empregados) — terceiro tipo de vínculo do
 // hub de RH, ao lado de Estagiários e Profissionais PJ (ver plano do módulo).
@@ -82,8 +85,6 @@ const FuncionariosTab = lazyWithRetry(() => import('./components/tabs/Funcionari
 const DossieFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DossieFuncionariosTab'));
 const DocumentosFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DocumentosFuncionariosTab'));
 const PontoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/PontoFuncionariosTab'));
-const ApuracaoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/ApuracaoFuncionariosTab'));
-const FeriasTab = lazyWithRetry(() => import('./components/tabs/FeriasTab'));
 const SaudeOcupacionalTab = lazyWithRetry(() => import('./components/tabs/SaudeOcupacionalTab'));
 const OcorrenciasFuncionariosTab = lazyWithRetry(() => import('./components/tabs/OcorrenciasFuncionariosTab'));
 const EncerramentoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/EncerramentoFuncionariosTab'));
@@ -224,7 +225,7 @@ function LiveClock({ showDate = false }) {
 export default function App() {
   const [user, setUser] = useState(null);
   const [currentView, setCurrentView] = useState('kiosk'); // 'landing' | 'kiosk' | 'admin'
-  const [activeAdminTab, setActiveAdminTab] = useState(INTERNS_HOME_TAB);
+  const [activeAdminTab, setActiveAdminTab] = useState(HOME_TAB);
   // Módulo do painel administrativo: estagiários (padrão) ou Profissionais PJ.
   // Mantidos em telas totalmente separadas — nenhum componente é compartilhado
   // entre os dois exceto Configurações (ver plano do módulo PJ).
@@ -250,11 +251,11 @@ export default function App() {
   });
   // Abas do painel admin já visitadas: cada aba só monta (e carrega seu chunk/dados)
   // na primeira visita e depois fica montada, preservando filtros e rascunhos.
-  const [visitedAdminTabs, setVisitedAdminTabs] = useState(() => new Set([INTERNS_HOME_TAB]));
+  const [visitedAdminTabs, setVisitedAdminTabs] = useState(() => new Set([HOME_TAB]));
   // Rede de segurança: qualquer origem (estado, localStorage, rota) que tente abrir
   // 'dashboard' com a flag desligada é redirecionada para a aba inicial.
   useEffect(() => {
-    if (activeAdminTab !== guardInternsTab(activeAdminTab)) setActiveAdminTab(INTERNS_HOME_TAB);
+    if (activeAdminTab !== guardInternsTab(activeAdminTab)) setActiveAdminTab(HOME_TAB);
   }, [activeAdminTab]);
   useEffect(() => {
     setVisitedAdminTabs((prev) => (prev.has(activeAdminTab) ? prev : new Set(prev).add(activeAdminTab)));
@@ -296,8 +297,10 @@ export default function App() {
 
   const handleOmnibarAction = (action, internId) => {
     if (action === 'view_dossie') {
+      setAdminModule('interns');
       setActiveAdminTab('admissional');
     } else if (action === 'new_occurrence') {
+      setAdminModule('interns');
       setActiveAdminTab('ocorrencias');
     } else if (action === 'view_reports') {
       setActiveAdminTab('financeiro');
@@ -438,6 +441,17 @@ export default function App() {
 
   // Filtro por unidade (histórico + exportação)
   const [filterUnit, setFilterUnit] = useState('all');
+  // Filtro próprio das telas da seção "Geral" (abrem com todas as unidades).
+  const [generalUnit, setGeneralUnit] = useState('all');
+  // Pessoa escolhida em Equipe/Férias para abrir na tela do módulo dela.
+  const [focusPerson, setFocusPerson] = useState(null);
+  const openPersonIn = (person, tab, module) => {
+    if (visibleUnits.some((u) => u.id === person.unitId)) setFilterUnit(person.unitId);
+    setAdminModule(module);
+    setFocusPerson({ tab, id: person.id, nonce: Date.now() });
+    setActiveAdminTab(tab);
+  };
+  const focusFor = (tab) => (focusPerson?.tab === tab ? focusPerson : null);
   const [showPublicPayrollModal, setShowPublicPayrollModal] = useState(false);
 
   // Workspace administrativo: qual grupo de unidades está sendo exibido.
@@ -712,13 +726,6 @@ export default function App() {
   // interna à mais externa: modais → painel admin (aba, módulo) → telas cheias
   // abertas a partir do quiosque → seleção do quiosque. Na raiz (quiosque sem
   // seleção / painel admin no módulo e aba iniciais) não bloqueia: sai do site.
-  const ADMIN_MODULE_HOME_TAB = {
-    interns: INTERNS_HOME_TAB,
-    professionals: 'pj_dashboard',
-    employees: 'clt_dashboard',
-    freelance: 'freelance_freelancers',
-  };
-  const adminHomeTab = ADMIN_MODULE_HOME_TAB[adminModule] || INTERNS_HOME_TAB;
   const backLayers = [
     { active: !!confirmModalState, back: () => { confirmModalState.resolve(false); setConfirmModalState(null); } },
     { active: !!(activeTemplate || viewingMinutaIntern), back: () => { setActiveTemplate(null); setViewingMinutaIntern(null); } },
@@ -727,11 +734,7 @@ export default function App() {
     { active: showOccurrenceModal, back: () => setShowOccurrenceModal(false) },
     { active: showPublicPayrollModal, back: () => setShowPublicPayrollModal(false) },
     { active: currentView === 'admin' && isOmnibarOpen, back: () => setIsOmnibarOpen(false) },
-    { active: currentView === 'admin' && activeAdminTab !== adminHomeTab, back: () => setActiveAdminTab(adminHomeTab) },
-    {
-      active: currentView === 'admin' && adminModule !== 'interns',
-      back: () => { setAdminModule('interns'); setActiveAdminTab(INTERNS_HOME_TAB); },
-    },
+    { active: currentView === 'admin' && activeAdminTab !== HOME_TAB, back: () => setActiveAdminTab(HOME_TAB) },
     {
       active: ['recadastro', 'autogestao_biometria', 'pj_autocadastro', 'clt_autocadastro', 'clt_biometria_autogestao'].includes(currentView),
       back: () => setCurrentView('kiosk'),
@@ -866,22 +869,10 @@ export default function App() {
     try {
       const saved = JSON.parse(localStorage.getItem(adminNavKey) || 'null');
       if (!saved) return;
-      const moduleEnabled = {
-        interns: true,
-        professionals: !!BRANDING.showProfessionalsModule,
-        employees: !!BRANDING.showEmployeesModule,
-        freelance: !!BRANDING.showFreelanceModule,
-      };
-      const prefix = { interns: '', professionals: 'pj_', employees: 'clt_', freelance: 'freelance_' };
-      const commonTabs = ['contratos', 'aniversariantes', 'banco_talentos', 'financeiro', 'configuracoes'];
-      const internTabs = [...(INTERNS_DASHBOARD_ENABLED ? ['dashboard'] : []), 'estagiarios', 'documentos', 'frequencia', 'escala', 'admissional', 'acompanhamento', 'ocorrencias', 'finalizacao', 'rh'];
-      const mod = moduleEnabled[saved.module] ? saved.module : null;
-      if (!mod) return;
-      const tabOk = commonTabs.includes(saved.tab)
-        || (mod === 'interns' ? internTabs.includes(saved.tab) : String(saved.tab).startsWith(prefix[mod]));
+      const nav = restoreNav(saved);
       if (saved.workspace && canSwitchWorkspace && WORKSPACES[saved.workspace]) setAdminWorkspace(saved.workspace);
-      setAdminModule(mod);
-      if (tabOk) setActiveAdminTab(saved.tab);
+      setAdminModule(nav.module);
+      setActiveAdminTab(nav.tab);
     } catch { /* storage indisponível ou JSON inválido: mantém o padrão */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminNavKey]);
@@ -8539,60 +8530,6 @@ export default function App() {
   // PAINEL DA SUPERVISÃO (admin)
   // ============================================================
   const renderAdmin = () => {
-    const internNavItems = [
-      ...(INTERNS_DASHBOARD_ENABLED ? [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }] : []),
-      { id: 'estagiarios',     label: 'Estagiários',             icon: GraduationCap },
-      { id: 'documentos',      label: 'Documentos',              icon: Printer },
-      { id: 'frequencia',      label: 'Frequência',              icon: ClipboardList },
-      { id: 'escala',          label: 'Escala',                  icon: CalendarDays },
-      { id: 'admissional',    label: 'Documentos Admissionais', icon: FolderOpen },
-      { id: 'acompanhamento',  label: 'Acompanhamento & Recesso', icon: TrendingUp },
-      { id: 'ocorrencias',     label: 'Abonos & Ocorrências',    icon: AlertTriangle },
-      { id: 'finalizacao',     label: 'Desligamento / Rescisão', icon: Lock },
-      { id: 'rh',              label: 'Alertas & Pendências',    icon: Bell },
-    ];
-
-    const professionalLabels = BRANDING.professionalLabels || { plural: 'Profissionais PJ' };
-    const professionalNavItems = [
-      { id: 'pj_dashboard',     label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'pj_profissionais', label: professionalLabels.plural || 'Profissionais PJ', icon: Users },
-      { id: 'pj_presenca',      label: professionalLabels.presence || 'Registro de Presença', icon: CalendarCheck },
-      { id: 'pj_producao',      label: professionalLabels.production || 'Apuração de Produção', icon: Receipt },
-      { id: 'pj_documentos',    label: 'Contratos & Notas Fiscais', icon: FileText },
-    ];
-
-    const employeeLabels = BRANDING.employeeLabels || { plural: 'Funcionários CLT' };
-    const employeeNavItems = [
-      { id: 'clt_dashboard',     label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'clt_funcionarios',  label: employeeLabels.plural || 'Funcionários CLT', icon: Briefcase },
-      { id: 'clt_dossie',        label: 'Documentos Admissionais', icon: FolderOpen },
-      { id: 'clt_documentos',    label: 'Contratos & Termos',      icon: FileText },
-      { id: 'clt_ponto',         label: employeeLabels.timesheet || 'Ponto Eletrônico', icon: Timer },
-      { id: 'clt_apuracao',      label: 'Apuração Mensal',         icon: Calculator },
-      { id: 'clt_ferias',        label: 'Férias',                  icon: Palmtree },
-      { id: 'clt_saude',         label: 'Saúde Ocupacional',       icon: Stethoscope },
-      { id: 'clt_ocorrencias',   label: 'Ocorrências',             icon: AlertTriangle },
-      { id: 'clt_encerramento',  label: 'Desligamento / Rescisão', icon: UserMinus },
-      { id: 'clt_alertas',       label: 'Alertas & Pendências',    icon: Bell },
-    ];
-
-    const freelanceLabels = BRANDING.freelanceLabels || { plural: 'Freelancers', jobs: 'Trabalhos (OS)' };
-    const freelanceNavItems = [
-      { id: 'freelance_freelancers',   label: freelanceLabels.plural || 'Freelancers', icon: Users },
-      { id: 'freelance_trabalhos',     label: freelanceLabels.jobs || 'Trabalhos (OS)', icon: FileText },
-      { id: 'freelance_conformidade',  label: 'Conformidade', icon: Scale },
-    ];
-
-    const showTalentBank = WORKSPACES[adminWorkspace]?.showTalentBankModule ?? BRANDING.showTalentBankModule;
-    const showFinanceModule = WORKSPACES[adminWorkspace]?.showFinanceModule ?? BRANDING.showFinanceModule ?? true;
-    const commonNavItems = [
-      { id: 'contratos',       label: 'Contratos',       icon: FileSignature },
-      { id: 'aniversariantes', label: 'Aniversariantes', icon: Cake },
-      ...(showFinanceModule ? [{ id: 'financeiro', label: 'Financeiro & Folhas', icon: Wallet }] : []),
-      ...(showTalentBank ? [{ id: 'banco_talentos', label: 'Banco de Talentos', icon: UserSearch }] : []),
-      { id: 'configuracoes',   label: 'Configurações',   icon: Settings },
-    ];
-
     // Módulos PJ, CLT e Freelance só aparecem para quem tem
     // BRANDING.showProfessionalsModule/showEmployeesModule/showFreelanceModule
     // (Grupo IB) — a Porto Terapia nunca vê o toggle nem as abas desses módulos.
@@ -8602,13 +8539,7 @@ export default function App() {
     const showModuleToggle = showProfessionalsModule || showEmployeesModule || showFreelanceModule;
     const moduleToggleCount = 1 + (showProfessionalsModule ? 1 : 0) + (showEmployeesModule ? 1 : 0) + (showFreelanceModule ? 1 : 0);
     const moduleToggleGridClass = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-2' }[moduleToggleCount] || 'grid-cols-1';
-    const adminNavItems = adminModule === 'professionals' && showProfessionalsModule
-      ? professionalNavItems
-      : adminModule === 'employees' && showEmployeesModule
-        ? employeeNavItems
-        : adminModule === 'freelance' && showFreelanceModule
-          ? freelanceNavItems
-          : internNavItems;
+    const adminNavItems = MODULE_NAV[adminModule] || MODULE_NAV.interns;
 
     // Cor predominante do módulo ativo — usada tanto no toggle quanto nas
     // abas do submenu, para que cada módulo (Estagiários/PJ/CLT/Freelance)
@@ -8639,14 +8570,18 @@ export default function App() {
       ...(showEmployeesModule ? [{ id: 'employees', label: BRANDING.employeeLabels?.plural || 'Funcionários CLT', firstTab: 'clt_dashboard', activeClass: 'bg-indigo-600 text-white border-indigo-600', idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-indigo-400' }] : []),
       ...(showFreelanceModule ? [{ id: 'freelance', label: BRANDING.freelanceLabels?.plural || 'Freelancers', firstTab: 'freelance_freelancers', activeClass: 'bg-violet-600 text-white border-violet-600', idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-violet-400' }] : []),
     ];
-    const isCommonTab = commonNavItems.some((t) => t.id === activeAdminTab);
-    const currentNavItem = [...adminNavItems, ...commonNavItems].find((t) => t.id === activeAdminTab);
-    const breadcrumbModule = isCommonTab
+    const isGeneral = isGeneralTab(activeAdminTab);
+    const currentNavItem = [...GENERAL_NAV, ...adminNavItems, ...SYSTEM_NAV].find((t) => t.id === activeAdminTab);
+    const breadcrumbModule = isGeneral || SYSTEM_NAV.some((t) => t.id === activeAdminTab)
       ? 'Geral'
       : (moduleButtons.find((m) => m.id === adminModule)?.label || 'Estagiários');
-    const breadcrumbUnit = filterUnit === 'all'
+    // As telas de "Geral" abrem com todas as unidades juntas e têm o próprio
+    // filtro; as dos módulos seguem uma unidade por vez, como sempre.
+    const shownUnit = isGeneral ? generalUnit : filterUnit;
+    const setShownUnit = isGeneral ? setGeneralUnit : setFilterUnit;
+    const breadcrumbUnit = shownUnit === 'all'
       ? 'Todas as unidades'
-      : (visibleUnits.find((u) => u.id === filterUnit)?.name || filterUnit);
+      : (visibleUnits.find((u) => u.id === shownUnit)?.name || shownUnit);
     const accentIconClass = { blue: 'bg-blue-50 text-blue-700', teal: 'bg-teal-50 text-teal-700', indigo: 'bg-indigo-50 text-indigo-700', violet: 'bg-violet-50 text-violet-700' }[moduleAccent];
     const renderNavButton = (tab) => {
       const isActive = activeAdminTab === tab.id;
@@ -8767,19 +8702,20 @@ export default function App() {
                 <button
                   type="button"
                   onClick={toggleSidebar}
-                  title={`Unidade: ${filterUnit === 'all' ? 'Todas as unidades' : (visibleUnits.find((u) => u.id === filterUnit)?.name || filterUnit)} — clique para alterar`}
+                  title={`Unidade: ${breadcrumbUnit} — clique para alterar`}
                   className="relative hidden md:flex w-full items-center justify-center py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-blue-400 transition-colors"
                 >
                   <Building2 size={16} />
-                  {filterUnit !== 'all' && <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-blue-600" />}
+                  {shownUnit !== 'all' && <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-blue-600" />}
                 </button>
               )}
               <select
-                value={filterUnit}
-                onChange={(e) => setFilterUnit(e.target.value)}
+                value={shownUnit}
+                onChange={(e) => setShownUnit(e.target.value)}
                 title="Filtrar por unidade"
                 className={`w-full bg-white border border-slate-200 text-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none shadow-sm ${c ? 'md:hidden' : ''}`}
               >
+                {isGeneral && <option value="all">Todas as unidades</option>}
                 {visibleUnits.map((u) => (
                   <option key={u.id} value={u.id}>{u.name}</option>
                 ))}
@@ -8810,12 +8746,16 @@ export default function App() {
 
           {/* Menus / Links */}
           <nav className={`flex-1 p-3 ${c ? 'md:px-2' : ''} space-y-1 overflow-y-auto max-h-[calc(100vh-180px)] md:max-h-none md:min-h-0 flex flex-row md:flex-col overflow-x-auto md:overflow-x-hidden`}>
-            {adminNavItems.map(renderNavButton)}
-
-            {/* Seção comum aos 3 módulos — sempre visível, independente do módulo ativo */}
-            <div className="pt-2 mt-2 border-t border-slate-200/80 flex flex-row md:flex-col gap-1 md:gap-0 space-y-0 md:space-y-1">
-              {commonNavItems.map(renderNavButton)}
-            </div>
+            {[
+              ['Geral', GENERAL_NAV],
+              [showModuleToggle ? (moduleButtons.find((m) => m.id === adminModule)?.label || 'Estagiários') : 'Estagiários', adminNavItems],
+              ['Sistema', SYSTEM_NAV],
+            ].map(([title, items], i) => (
+              <div key={title} role="group" aria-label={title} className={`flex flex-row md:flex-col gap-1 md:gap-0 md:space-y-1 ${i > 0 ? 'pl-2 border-l md:pl-0 md:border-l-0 md:pt-2 md:mt-2 md:border-t border-slate-200/80' : ''}`}>
+                <p className={`hidden md:block px-3 pb-1 text-[10px] uppercase tracking-wider font-bold text-slate-400 ${c ? 'md:hidden' : ''}`}>{title}</p>
+                {items.map(renderNavButton)}
+              </div>
+            ))}
           </nav>
 
           {/* Rodapé da Sidebar */}
@@ -8891,6 +8831,21 @@ export default function App() {
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
                   </div>
                 }>
+                  {(visitedAdminTabs.has('equipe') || activeAdminTab === 'equipe') && (
+                  <div style={{ display: activeAdminTab === 'equipe' ? 'block' : 'none' }}>
+                    <EquipeTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'equipe'} onOpenPerson={(p) => openPersonIn(p, PERSON_TYPES[p.type].tab, PERSON_TYPES[p.type].module)} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('apuracao') || activeAdminTab === 'apuracao') && (
+                  <div style={{ display: activeAdminTab === 'apuracao' ? 'block' : 'none' }}>
+                    <ApuracaoGeralTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('ferias') || activeAdminTab === 'ferias') && (
+                  <div style={{ display: activeAdminTab === 'ferias' ? 'block' : 'none' }}>
+                    <FeriasTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'ferias'} onOpenRecess={(row) => openPersonIn(row, 'acompanhamento', 'interns')} />
+                  </div>
+                  )}
                   {INTERNS_DASHBOARD_ENABLED && DashboardTab && (visitedAdminTabs.has('dashboard') || activeAdminTab === 'dashboard') && (
                   <div style={{ display: activeAdminTab === 'dashboard' ? 'block' : 'none' }}>
                     <DashboardTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} isActive={activeAdminTab === 'dashboard'} />
@@ -8908,12 +8863,12 @@ export default function App() {
                   )}
                   {(visitedAdminTabs.has('estagiarios') || activeAdminTab === 'estagiarios') && (
                   <div style={{ display: activeAdminTab === 'estagiarios' ? 'block' : 'none' }}>
-                    <EstagiariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
+                    <EstagiariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} focus={focusFor('estagiarios')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('acompanhamento') || activeAdminTab === 'acompanhamento') && (
                   <div style={{ display: activeAdminTab === 'acompanhamento' ? 'block' : 'none' }}>
-                    <AcompanhamentoTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
+                    <AcompanhamentoTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} focus={focusFor('acompanhamento')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('ocorrencias') || activeAdminTab === 'ocorrencias') && (
@@ -8944,7 +8899,7 @@ export default function App() {
                   {(visitedAdminTabs.has('contratos') || activeAdminTab === 'contratos') && (
                   <div style={{ display: activeAdminTab === 'contratos' ? 'block' : 'none' }}>
                     <ContratosTab
-                      filterUnit={effectiveFilterUnit}
+                      filterUnit={generalUnit}
                       restrictedUnitIds={restrictedUnitIds}
                       units={visibleUnits}
                       branding={BRANDING}
@@ -8961,7 +8916,7 @@ export default function App() {
                   )}
                   {(WORKSPACES[adminWorkspace]?.showFinanceModule ?? BRANDING.showFinanceModule ?? true) && (visitedAdminTabs.has('financeiro') || activeAdminTab === 'financeiro') && (
                     <div style={{ display: activeAdminTab === 'financeiro' ? 'block' : 'none' }}>
-                      <FinanceiroTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
+                      <FinanceiroTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} />
                     </div>
                   )}
                   {(WORKSPACES[adminWorkspace]?.showTalentBankModule ?? BRANDING.showTalentBankModule) && (visitedAdminTabs.has('banco_talentos') || activeAdminTab === 'banco_talentos') && (
@@ -8981,17 +8936,12 @@ export default function App() {
                   )}
                   {(visitedAdminTabs.has('pj_profissionais') || activeAdminTab === 'pj_profissionais') && (
                   <div style={{ display: activeAdminTab === 'pj_profissionais' ? 'block' : 'none' }}>
-                    <ProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
+                    <ProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} focus={focusFor('pj_profissionais')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('pj_presenca') || activeAdminTab === 'pj_presenca') && (
                   <div style={{ display: activeAdminTab === 'pj_presenca' ? 'block' : 'none' }}>
                     <PresencaProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('pj_producao') || activeAdminTab === 'pj_producao') && (
-                  <div style={{ display: activeAdminTab === 'pj_producao' ? 'block' : 'none' }}>
-                    <ProducaoProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('pj_documentos') || activeAdminTab === 'pj_documentos') && (
@@ -9006,7 +8956,7 @@ export default function App() {
                   )}
                   {(visitedAdminTabs.has('clt_funcionarios') || activeAdminTab === 'clt_funcionarios') && (
                   <div style={{ display: activeAdminTab === 'clt_funcionarios' ? 'block' : 'none' }}>
-                    <FuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
+                    <FuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} focus={focusFor('clt_funcionarios')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_dossie') || activeAdminTab === 'clt_dossie') && (
@@ -9022,16 +8972,6 @@ export default function App() {
                   {(visitedAdminTabs.has('clt_ponto') || activeAdminTab === 'clt_ponto') && (
                   <div style={{ display: activeAdminTab === 'clt_ponto' ? 'block' : 'none' }}>
                     <PontoFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_apuracao') || activeAdminTab === 'clt_apuracao') && (
-                  <div style={{ display: activeAdminTab === 'clt_apuracao' ? 'block' : 'none' }}>
-                    <ApuracaoFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_ferias') || activeAdminTab === 'clt_ferias') && (
-                  <div style={{ display: activeAdminTab === 'clt_ferias' ? 'block' : 'none' }}>
-                    <FeriasTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_saude') || activeAdminTab === 'clt_saude') && (

@@ -1,15 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { Palmtree, Printer, Plus, X, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, Printer, Plus, X, RefreshCw } from 'lucide-react';
 import { supabase } from '../../supabase';
 import {
   mapEmployeeFromDb, EMPLOYEE_LIST_FIELDS,
   mapOccurrenceFromDb,
   mapVacationPeriodFromDb, mapVacationPeriodToDb,
   mapVacationScheduleFromDb, mapVacationScheduleToDb,
-  mapHolidayFromDb, getFriendlyDbErrorMessage,
+  mapHolidayFromDb, getFriendlyDbErrorMessage, mapInternFromDb, INTERN_SELECT_FIELDS,
 } from '../../utils/mappings';
 import { buildVacationPeriods, validateVacationFractions, validateVacationStart, vacationDeadlines } from '../../utils/cltCalculations';
+import { employeeVacationSummary, internRecessSummary, sortVacationRows, VACATION_SITUATION } from '../../utils/vacationOverview';
+import { PERSON_TYPES } from '../../utils/teamRoster';
 import { getEmployeeDocumentHtml } from '../../utils/cltDocuments';
 import { openPrintWindow } from '../../utils/documentPrint';
 import { BRANDING } from '../../config/branding';
@@ -25,11 +27,17 @@ const STATUS_BADGE = {
   vencido: 'bg-red-100 text-red-800', zerado: 'bg-slate-200 text-slate-600',
 };
 
-// Férias dos Funcionários CLT: períodos aquisitivo/concessivo derivados de
+const fmtDay = (d) => String(d).slice(0, 10).split('-').reverse().join('/');
+
+// Abre com todo mundo (CLT e recesso do estágio) e a unidade em destaque; o clique
+// no nome leva ao lançamento. Férias dos Funcionários CLT: períodos aquisitivo/concessivo derivados de
 // buildVacationPeriods (art. 130 CLT) e sincronizados em employee_vacation_periods;
 // programação de frações validada por validateVacationFractions (art. 134 §1).
-export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = [] }) {
+export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = [], isActive = true, onOpenRecess }) {
   const [employees, setEmployees] = useState([]);
+  const [interns, setInterns] = useState([]);
+  const [failed, setFailed] = useState(false);
+  const [situation, setSituation] = useState('todas');
   const [occurrences, setOccurrences] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [periods, setPeriods] = useState([]);
@@ -42,36 +50,50 @@ export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = 
 
   // Botão/gesto voltar do celular: fecha a subtela mais interna (ver hooks/useBackHandler).
   useBackLayers([
-    { active: showScheduleForm, back: () => setShowScheduleForm(false) }
+    { active: showScheduleForm, back: () => setShowScheduleForm(false) },
+    { active: !!selectedId, back: () => setSelectedId('') }
   ]);
   const [scheduleForm, setScheduleForm] = useState({ periodId: '', startDate: '', days: 30, abonoDays: 0 });
   const [saving, setSaving] = useState(false);
 
   const fetchAll = useCallback(async () => {
     try {
-      const [{ data: empData }, { data: occData }, { data: holData }, { data: perData }, { data: schData }] = await Promise.all([
-        supabase.from('employees').select(EMPLOYEE_LIST_FIELDS),
-        supabase.from('employee_occurrences').select('*'),
-        supabase.from('holidays').select('*'),
-        supabase.from('employee_vacation_periods').select('*'),
-        supabase.from('employee_vacation_schedules').select('*').order('start_date', { ascending: false }),
+      const orThrow = ({ data, error }) => { if (error) throw error; return data || []; };
+      const [empData, internData, occData, holData, perData, schData] = await Promise.all([
+        BRANDING.showEmployeesModule ? supabase.from('employees').select(EMPLOYEE_LIST_FIELDS).then(orThrow) : [],
+        supabase.from('interns').select(INTERN_SELECT_FIELDS).then(orThrow),
+        supabase.from('employee_occurrences').select('*').limit(5000).then(orThrow),
+        supabase.from('holidays').select('*').then(orThrow),
+        supabase.from('employee_vacation_periods').select('*').then(orThrow),
+        supabase.from('employee_vacation_schedules').select('*').order('start_date', { ascending: false }).then(orThrow),
       ]);
-      if (empData) setEmployees(empData.map(mapEmployeeFromDb).filter((e) => !restrictedUnitIds.includes(e.unitId) && e.status !== 'desligado'));
-      if (occData) setOccurrences(occData.map(mapOccurrenceFromDb));
-      if (holData) setHolidays(holData.map(mapHolidayFromDb));
-      if (perData) setPeriods(perData.map(mapVacationPeriodFromDb));
-      if (schData) setSchedules(schData.map(mapVacationScheduleFromDb));
+      setEmployees(empData.map(mapEmployeeFromDb).filter((e) => !restrictedUnitIds.includes(e.unitId) && e.status !== 'desligado' && e.registrationStatus !== 'pending_validation'));
+      setInterns(internData.map(mapInternFromDb).filter((i) => !restrictedUnitIds.includes(i.unitId) && i.active !== false && i.registrationStatus !== 'pending_validation'));
+      setOccurrences(occData.map(mapOccurrenceFromDb));
+      setHolidays(holData.map(mapHolidayFromDb));
+      setPeriods(perData.map(mapVacationPeriodFromDb));
+      setSchedules(schData.map(mapVacationScheduleFromDb));
+      setFailed(false);
     } catch (err) {
       console.error('Erro ao carregar férias:', err);
       toast.error('Erro ao carregar dados de férias.');
+      setFailed(true);
     } finally {
       setLoading(false);
     }
   }, [restrictedUnitIds]);
 
-  useEffect(() => { fetchAll(); }, [fetchAll]);
+  // A aba fica montada em segundo plano: recarrega sempre que volta a ser vista.
+  useEffect(() => { if (isActive) fetchAll(); }, [fetchAll, isActive]);
 
-  const filteredEmployees = useMemo(() => employees.filter((e) => filterUnit === 'all' || e.unitId === filterUnit), [employees, filterUnit]);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Belem' });
+  const rows = useMemo(() => sortVacationRows([
+    ...employees.map((e) => employeeVacationSummary(e, { occurrences, periods, schedules }, today)),
+    ...interns.map((i) => internRecessSummary(i, today)),
+  ].filter((r) => filterUnit === 'all' || r.unitId === filterUnit)), [employees, interns, occurrences, periods, schedules, filterUnit, today]);
+  const visibleRows = rows.filter((r) => situation === 'todas' || r.situation === situation);
+  const unitName = (id) => units.find((u) => u.id === id)?.name || 'Sem unidade';
+
   const selectedEmployee = employees.find((e) => e.id === selectedId) || null;
 
   const computedPeriods = useMemo(() => {
@@ -160,24 +182,95 @@ export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = 
     );
   }
 
+  if (failed) {
+    return (
+      <div className="p-8 text-center text-xs text-red-700">
+        Não foi possível carregar as férias.{' '}
+        <button onClick={fetchAll} className="font-semibold underline">Tentar de novo</button>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-white rounded-xl shadow-md overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-          <Palmtree size={20} className="text-indigo-600" /> Férias
-        </h2>
-        <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)} className="p-2 border border-gray-300 rounded-lg bg-white text-xs min-w-[220px]">
-          <option value="">Selecione um funcionário...</option>
-          {filteredEmployees.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-        </select>
-      </div>
-
       {!selectedEmployee ? (
-        <div className="bg-slate-50 m-4 rounded-xl p-8 border border-slate-100 text-center text-slate-400 text-sm">
-          <Palmtree size={40} className="mx-auto text-slate-300 mb-2" />
-          Selecione um funcionário para ver os períodos de férias.
-        </div>
+        <>
+          <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center gap-2 flex-wrap">
+            {[['todas', 'Todas'], ['vencida', 'Vencidas'], ['vencendo', 'Vencendo em 90 dias'], ['em_dia', 'Em dia'], ['sem_admissao', 'Sem data de início']].map(([key, label]) => {
+              const count = key === 'todas' ? rows.length : rows.filter((r) => r.situation === key).length;
+              if (key === 'sem_admissao' && count === 0) return null;
+              return (
+                <button
+                  key={key}
+                  onClick={() => setSituation(key)}
+                  aria-pressed={situation === key}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${situation === key ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-400'}`}
+                >
+                  {label} ({count})
+                </button>
+              );
+            })}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-gray-50 text-gray-600 border-b border-gray-100">
+                  <th className="p-3 font-semibold">Nome</th>
+                  <th className="p-3 font-semibold">Unidade</th>
+                  <th className="p-3 font-semibold">Vínculo</th>
+                  <th className="p-3 font-semibold">Período</th>
+                  <th className="p-3 font-semibold text-center">Saldo (dias)</th>
+                  <th className="p-3 font-semibold">Prazo limite</th>
+                  <th className="p-3 font-semibold">Situação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {visibleRows.length === 0 ? (
+                  <tr><td colSpan={7} className="p-8 text-center text-gray-400">Ninguém nesta situação.</td></tr>
+                ) : visibleRows.map((r) => (
+                  <tr key={`${r.type}:${r.id}`} className="hover:bg-slate-50">
+                    <td className="p-3">
+                      <button
+                        onClick={() => (r.type === 'clt' ? setSelectedId(r.id) : onOpenRecess?.(r))}
+                        className="font-semibold text-indigo-700 hover:underline text-left"
+                        title={r.type === 'clt' ? 'Ver períodos e programar férias' : 'Lançar dias de recesso'}
+                      >
+                        {r.name}
+                      </button>
+                    </td>
+                    <td className="p-3 font-bold text-slate-800">{unitName(r.unitId)}</td>
+                    <td className="p-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${PERSON_TYPES[r.type].badge}`}>{PERSON_TYPES[r.type].label}</span>
+                      {r.type === 'estagio' && <div className="text-[10px] text-slate-500 mt-0.5">Recesso</div>}
+                    </td>
+                    <td className="p-3 text-slate-600 whitespace-nowrap">{r.periodStart ? `${fmtDay(r.periodStart)} a ${r.periodEnd ? fmtDay(r.periodEnd) : '—'}` : '—'}</td>
+                    <td className="p-3 text-center font-semibold text-slate-800">{r.balance ?? '—'}</td>
+                    <td className="p-3 text-slate-600">{r.deadline ? fmtDay(r.deadline) : '—'}</td>
+                    <td className="p-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${VACATION_SITUATION[r.situation].badge}`}>{VACATION_SITUATION[r.situation].label}</span>
+                      {r.nextStart && <div className="text-[10px] text-slate-600 mt-0.5">Programada para {fmtDay(r.nextStart)}</div>}
+                      {r.noRecords && <div className="text-[10px] text-slate-500 mt-0.5">Nenhuma férias lançada no sistema</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="p-3 text-[11px] text-slate-500 border-t border-slate-100">
+            Clique no nome para lançar. O saldo soma os períodos completos ainda não gozados. Profissionais PJ não têm férias.
+          </p>
+        </>
       ) : (
+        <>
+          <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center gap-3 flex-wrap">
+            <button onClick={() => setSelectedId('')} className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg flex items-center gap-1.5">
+              <ArrowLeft size={13} /> Todos
+            </button>
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">{selectedEmployee.name}</h3>
+              <p className="text-xs text-slate-500">{unitName(selectedEmployee.unitId)}</p>
+            </div>
+          </div>
         <div className="p-4 space-y-4">
           <div className="flex justify-end">
             <button onClick={handleSync} disabled={syncing} className="px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5 disabled:opacity-50">
@@ -194,7 +287,7 @@ export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = 
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div>
                       <p className="text-xs font-semibold text-gray-800">
-                        Aquisitivo {p.acquisitionStart} a {p.acquisitionEnd} — Concessivo até {p.concessionEnd}
+                        Aquisitivo {fmtDay(p.acquisitionStart)} a {fmtDay(p.acquisitionEnd)} — Concessivo até {fmtDay(p.concessionEnd)}
                       </p>
                       <p className="text-[10px] text-gray-500">
                         Direito: {p.daysEntitled} dias {p.unjustifiedAbsences > 0 ? `(${p.unjustifiedAbsences} falta(s) injustificada(s))` : ''}
@@ -206,7 +299,7 @@ export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = 
                     </span>
                   </div>
 
-                  {persisted && (p.status === 'adquirido' || p.status === 'parcialmente_gozado') && (
+                  {persisted && ['adquirido', 'parcialmente_gozado', 'vencido'].includes(p.status) && (
                     <button onClick={() => openScheduleForm(persisted)} className="mt-2 text-[10px] font-semibold text-indigo-700 underline flex items-center gap-1">
                       <Plus size={11} /> Programar fração de férias
                     </button>
@@ -222,8 +315,8 @@ export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = 
                       <tbody>
                         {periodSchedules.map((s) => (
                           <tr key={s.id} className="border-t border-slate-100">
-                            <td className="p-1">{s.startDate}</td>
-                            <td className="p-1">{s.endDate}</td>
+                            <td className="p-1">{fmtDay(s.startDate)}</td>
+                            <td className="p-1">{fmtDay(s.endDate)}</td>
                             <td className="p-1">{s.days}</td>
                             <td className="p-1">{s.abonoDays}</td>
                             <td className="p-1">{s.status}</td>
@@ -241,6 +334,7 @@ export default function FeriasTab({ filterUnit, restrictedUnitIds = [], units = 
             })}
           </div>
         </div>
+        </>
       )}
 
       {showScheduleForm && (

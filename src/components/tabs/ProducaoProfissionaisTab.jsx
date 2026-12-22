@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { FileText, Printer, Download, Upload, Bell, Loader2, CheckCircle2, XCircle, Eye, AlertTriangle, Link2 } from 'lucide-react';
+import { Printer, Download, Upload, Bell, Loader2, CheckCircle2, XCircle, Eye, AlertTriangle, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../../supabase';
 import {
@@ -9,17 +9,19 @@ import {
   getFriendlyDbErrorMessage,
 } from '../../utils/mappings';
 import { calculateProfessionalProduction } from '../../utils/hoursCalculations';
-import { BRANDING } from '../../config/branding';
-import { fmtBRL, nfMatchesCompetencia, openPdfBase64, approveNf, rejectNf, invoiceLinkState, fetchMonthPresence } from '../../utils/payrollShared';
+import { fmtBRL, nfMatchesCompetencia, openPdfBase64, approveNf, rejectNf, invoiceLinkState, fetchMonthPresence, printPayrollDocument } from '../../utils/payrollShared';
+import { escapeHtmlForDocument as esc } from '../../utils/helpers';
 import NfseUploadModal from '../NfseUploadModal';
 import PjDispatchConfigModal from '../PjDispatchConfigModal';
 
-export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds = [], branding, units = [] }) {
+// Bloco PJ da Apuração Mensal (ApuracaoGeralTab): o mês vem de fora e o total
+// volta por onSummary.
+export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds = [], branding, units = [], monthKey, onSummary }) {
   const [professionals, setProfessionals] = useState([]);
   const [presence, setPresence] = useState([]);
   const [nfDocs, setNfDocs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [monthKey, setMonthKey] = useState(new Date().toISOString().substring(0, 7));
+  const [failed, setFailed] = useState(false);
   const [showNfseModal, setShowNfseModal] = useState(false);
   const [nfseProfessionalId, setNfseProfessionalId] = useState('');
   const [linkModal, setLinkModal] = useState(null); // { name, link, expiresAt }
@@ -37,9 +39,8 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
   const [openingDocKey, setOpeningDocKey] = useState(null);
   const [actingDocKey, setActingDocKey] = useState(null);
 
-  const labels = BRANDING.professionalLabels || { production: 'Apuração de Produção' };
-
   const fetchData = useCallback(async () => {
+    setFailed(false);
     try {
       const [profRes, docsRes, presData] = await Promise.all([
         supabase.from('professionals').select(PROFESSIONAL_SELECT_FIELDS),
@@ -58,17 +59,27 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
     } catch (err) {
       console.error('Erro ao carregar apuração de produção PJ:', err);
       toast.error('Não foi possível carregar a apuração de PJ. Atualize a página.');
+      setFailed(true);
     } finally {
       setLoading(false);
     }
   }, [monthKey, restrictedUnitIds]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => { setLoading(true); fetchData(); }, [fetchData]);
 
   const production = useMemo(
     () => calculateProfessionalProduction(presence, professionals, monthKey, filterUnit),
     [presence, professionals, monthKey, filterUnit]
   );
+
+  const total = useMemo(() => production.reduce((acc, r) => acc + r.totalPayable, 0), [production]);
+  useEffect(() => {
+    if (!onSummary) return;
+    if (failed) onSummary({ error: true });
+    else if (!loading) onSummary({ count: production.length, total });
+  }, [onSummary, loading, failed, production, total]);
+
+  const unitName = (id) => units.find((u) => u.id === id)?.name || '—';
 
   const noticeByProfessional = useMemo(() => {
     const map = new Map();
@@ -268,11 +279,29 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
   };
 
   const handlePrint = () => {
-    window.print();
+    const cell = 'padding:6px;border:1px solid #cbd5e1;';
+    const rows = production.map((r) => `
+      <tr>
+        <td style="${cell}">${esc(r.professional.name)}</td>
+        <td style="${cell}">${esc(unitName(r.professional.unitId))}</td>
+        <td style="${cell}text-align:center;">${r.daysPresent}</td>
+        <td style="${cell}text-align:center;">${r.totalHours.toFixed(1)}</td>
+        <td style="${cell}text-align:center;">${r.shiftsPresent}</td>
+        <td style="${cell}text-align:center;">${r.sundayShiftsPresent}</td>
+        <td style="${cell}text-align:right;">${fmtBRL(r.totalPayable)}</td>
+      </tr>`).join('');
+    const head = ['Prestador', 'Unidade', 'Dias', 'Horas', 'Módulos entregues', 'Módulos em domingo', 'Honorários']
+      .map((h) => `<th style="${cell}text-align:left;">${h}</th>`).join('');
+    printPayrollDocument({
+      title: 'Apuração de Produção PJ',
+      subtitle: `Competência: ${monthKey.slice(5)}/${monthKey.slice(0, 4)}`,
+      bodyHtml: `<table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody>
+        <tfoot><tr><td colspan="6" style="${cell}font-weight:bold;">Total</td><td style="${cell}text-align:right;font-weight:bold;">${fmtBRL(total)}</td></tr></tfoot></table>`,
+    });
   };
 
   const handleExportCSV = () => {
-    const headers = 'Prestador,Dias com Presença,Total de Horas,Módulos Matutinos,Módulos Vespertinos,Módulos Entregues,Preço do Módulo,Módulos em Domingo,Diária Extra de Domingo,Honorários,Status NF,Valor NF\n';
+    const headers = 'Prestador,Unidade,Dias com Presença,Total de Horas,Módulos Matutinos,Módulos Vespertinos,Módulos Entregues,Preço do Módulo,Módulos em Domingo,Diária Extra de Domingo,Honorários,Status NF,Valor NF\n';
     const rows = production
       .map((row) => {
         const nfDoc = nfByProfessional.get(row.professional.id);
@@ -280,6 +309,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
         const nfValor = nfDoc?.meta?.valor ? Number(nfDoc.meta.valor).toFixed(2) : '0.00';
         return [
           `"${row.professional.name}"`,
+          `"${unitName(row.professional.unitId)}"`,
           row.daysPresent,
           row.totalHours.toFixed(2),
           row.morningShifts,
@@ -310,19 +340,19 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
     );
   }
 
+  if (failed) {
+    return (
+      <div className="p-6 text-center text-xs text-red-700">
+        Não foi possível carregar a apuração PJ.{' '}
+        <button onClick={fetchData} className="font-semibold underline">Tentar de novo</button>
+      </div>
+    );
+  }
+
   return (
-    <div className="bg-white rounded-xl shadow-md overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-          <FileText size={20} className="text-teal-600" /> {labels.production || 'Apuração de Produção'}
-        </h2>
-        <div className="flex items-center gap-2">
-          <input
-            type="month"
-            value={monthKey}
-            onChange={(e) => setMonthKey(e.target.value)}
-            className="p-2 border border-gray-300 rounded-lg text-xs bg-white font-medium"
-          />
+    <div>
+      <div className="p-3 border-b border-gray-100 flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => openNfseModal()}
             className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-3 rounded-lg text-xs transition-colors shadow-sm"
@@ -362,6 +392,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
           <thead>
             <tr className="bg-gray-50 text-gray-600 border-b border-gray-100">
               <th className="p-3 font-semibold">Prestador</th>
+              <th className="p-3 font-semibold">Unidade</th>
               <th className="p-3 font-semibold">Dias</th>
               <th className="p-3 font-semibold">Horas</th>
               <th className="p-3 font-semibold">Módulos (M/V)</th>
@@ -376,7 +407,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
           </thead>
           <tbody className="divide-y divide-gray-100">
             {production.length === 0 ? (
-              <tr><td colSpan={11} className="p-8 text-center text-gray-400">Nenhum prestador nesta unidade.</td></tr>
+              <tr><td colSpan={12} className="p-8 text-center text-gray-400">Nenhum prestador nesta unidade.</td></tr>
             ) : (
               production.map((row) => {
                 const notice = noticeByProfessional.get(row.professional.id);
@@ -398,6 +429,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
                       <div>{row.professional.name}</div>
                       {row.professional.cnpj && <div className="text-[10px] text-gray-400 font-normal">{row.professional.cnpj}</div>}
                     </td>
+                    <td className="p-3 text-gray-600">{unitName(row.professional.unitId)}</td>
                     <td className="p-3 text-gray-600">{row.daysPresent}</td>
                     <td className="p-3 text-gray-600">{row.totalHours.toFixed(1)}h</td>
                     <td className="p-3 text-gray-600">{row.morningShifts} / {row.afternoonShifts}</td>
@@ -530,12 +562,12 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
           {production.length > 0 && (
             <tfoot>
               <tr className="bg-gray-50 border-t border-gray-200 font-semibold text-gray-700">
-                <td className="p-3" colSpan={4}>Total da competência</td>
+                <td className="p-3" colSpan={5}>Total PJ</td>
                 <td className="p-3">{production.reduce((acc, r) => acc + r.shiftsPresent, 0)}</td>
                 <td className="p-3"></td>
                 <td className="p-3">{production.reduce((acc, r) => acc + r.sundayShiftsPresent, 0)}</td>
                 <td className="p-3 text-right">{fmtBRL(production.reduce((acc, r) => acc + r.sundayBonusTotal, 0))}</td>
-                <td className="p-3 text-right text-teal-900 font-extrabold">{fmtBRL(production.reduce((acc, r) => acc + r.totalPayable, 0))}</td>
+                <td className="p-3 text-right text-teal-900 font-extrabold">{fmtBRL(total)}</td>
                 <td className="p-3 text-center">
                   <span className="text-[10px] text-gray-500">
                     {production.filter((r) => nfByProfessional.get(r.professional.id)?.meta?.status === 'aprovado').length} aprovada(s)
