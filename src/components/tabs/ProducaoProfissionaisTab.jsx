@@ -1,33 +1,37 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
-import { FileText, Printer, Download, Upload, Bell, Loader2, CheckCircle2, XCircle, Eye, AlertTriangle } from 'lucide-react';
+import { Printer, Download, Upload, Bell, Loader2, CheckCircle2, XCircle, Eye, AlertTriangle, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../../supabase';
 import {
   mapProfessionalFromDb,
-  mapProfessionalPresenceFromDb,
   PROFESSIONAL_SELECT_FIELDS,
-  PROFESSIONAL_PRESENCE_SELECT_FIELDS,
   getFriendlyDbErrorMessage,
 } from '../../utils/mappings';
 import { calculateProfessionalProduction } from '../../utils/hoursCalculations';
-import { BRANDING } from '../../config/branding';
-import { fmtBRL, nfMatchesCompetencia, openPdfBase64, approveNf, rejectNf } from '../../utils/payrollShared';
+import { fmtBRL, nfMatchesCompetencia, openPdfBase64, approveNf, rejectNf, invoiceLinkState, fetchMonthPresence, printPayrollDocument } from '../../utils/payrollShared';
+import { escapeHtmlForDocument as esc } from '../../utils/helpers';
 import NfseUploadModal from '../NfseUploadModal';
 import PjDispatchConfigModal from '../PjDispatchConfigModal';
 
-export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds = [], branding, units = [] }) {
+// Bloco PJ da Apuração Mensal (ApuracaoGeralTab): o mês vem de fora e o total
+// volta por onSummary.
+export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds = [], branding, units = [], monthKey, onSummary }) {
   const [professionals, setProfessionals] = useState([]);
   const [presence, setPresence] = useState([]);
   const [nfDocs, setNfDocs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [monthKey, setMonthKey] = useState(new Date().toISOString().substring(0, 7));
+  const [failed, setFailed] = useState(false);
   const [showNfseModal, setShowNfseModal] = useState(false);
+  const [nfseProfessionalId, setNfseProfessionalId] = useState('');
+  const [linkModal, setLinkModal] = useState(null); // { name, link, expiresAt }
+  const [linkingId, setLinkingId] = useState(null);
   const [showDispatchConfigModal, setShowDispatchConfigModal] = useState(false);
 
   // Botão/gesto voltar do celular: fecha a subtela mais interna (ver hooks/useBackHandler).
   useBackLayers([
     { active: showDispatchConfigModal, back: () => setShowDispatchConfigModal(false) },
+    { active: !!linkModal, back: () => setLinkModal(null) },
     { active: showNfseModal, back: () => setShowNfseModal(false) }
   ]);
   const [notifyingId, setNotifyingId] = useState(null);
@@ -35,37 +39,47 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
   const [openingDocKey, setOpeningDocKey] = useState(null);
   const [actingDocKey, setActingDocKey] = useState(null);
 
-  const labels = BRANDING.professionalLabels || { production: 'Apuração de Produção' };
-
   const fetchData = useCallback(async () => {
+    setFailed(false);
     try {
-      const { data: profData } = await supabase.from('professionals').select(PROFESSIONAL_SELECT_FIELDS);
-      const { data: presData } = await supabase
-        .from('professional_presence')
-        .select(PROFESSIONAL_PRESENCE_SELECT_FIELDS)
-        .gte('timestamp', `${monthKey}-01T00:00:00`)
-        .order('timestamp', { ascending: true });
-      const { data: docsData } = await supabase
-        .from('professional_documents')
-        .select('professional_id, doc_key, meta, created_at')
-        .order('created_at', { ascending: false });
+      const [profRes, docsRes, presData] = await Promise.all([
+        supabase.from('professionals').select(PROFESSIONAL_SELECT_FIELDS),
+        supabase
+          .from('professional_documents')
+          .select('professional_id, doc_key, meta, created_at')
+          .order('created_at', { ascending: false }),
+        fetchMonthPresence(monthKey),
+      ]);
+      if (profRes.error) throw profRes.error;
+      if (docsRes.error) throw docsRes.error;
 
-      if (profData) setProfessionals(profData.map(mapProfessionalFromDb).filter((p) => !restrictedUnitIds.includes(p.unitId)));
-      if (presData) setPresence(presData.map(mapProfessionalPresenceFromDb).filter((r) => !restrictedUnitIds.includes(r.unitId)));
-      if (docsData) setNfDocs(docsData || []);
+      setProfessionals((profRes.data || []).map(mapProfessionalFromDb).filter((p) => !restrictedUnitIds.includes(p.unitId)));
+      setPresence(presData.filter((r) => !restrictedUnitIds.includes(r.unitId)));
+      setNfDocs(docsRes.data || []);
     } catch (err) {
       console.error('Erro ao carregar apuração de produção PJ:', err);
+      toast.error('Não foi possível carregar a apuração de PJ. Atualize a página.');
+      setFailed(true);
     } finally {
       setLoading(false);
     }
   }, [monthKey, restrictedUnitIds]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => { setLoading(true); fetchData(); }, [fetchData]);
 
   const production = useMemo(
     () => calculateProfessionalProduction(presence, professionals, monthKey, filterUnit),
     [presence, professionals, monthKey, filterUnit]
   );
+
+  const total = useMemo(() => production.reduce((acc, r) => acc + r.totalPayable, 0), [production]);
+  useEffect(() => {
+    if (!onSummary) return;
+    if (failed) onSummary({ error: true });
+    else if (!loading) onSummary({ count: production.length, total });
+  }, [onSummary, loading, failed, production, total]);
+
+  const unitName = (id) => units.find((u) => u.id === id)?.name || '—';
 
   const noticeByProfessional = useMemo(() => {
     const map = new Map();
@@ -103,7 +117,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
 
       if (sent > 0) toast.success(`Aviso FaçaAmigos com link enviado para ${sent} prestador(es).`);
       if (semEmail > 0) toast.warning(`${semEmail} prestador(es) sem e-mail cadastrado.`);
-      if (erros > 0) toast.error(`Falha ao avisar ${erros} prestador(es).`);
+      if (erros > 0) toast.error(`O aviso não foi enviado para ${erros} prestador(es). Tente de novo.`);
       if (results.length === 0) toast.error('Nenhum resultado retornado pelo envio de aviso.');
 
       await fetchData();
@@ -128,9 +142,50 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
     }
   };
 
+  // Link para mandar por WhatsApp (ou para quem não tem e-mail cadastrado).
+  const handleGetLink = async (row) => {
+    setLinkingId(row.professional.id);
+    try {
+      const { data, error } = await supabase.functions.invoke('notify-professional-nfse', {
+        body: { competencia: monthKey, linkItems: [{ professionalId: row.professional.id, calculatedAmount: row.totalPayable || 0 }] },
+      });
+      if (error) throw error;
+      const result = data?.results?.[0];
+      if (!result?.link) throw new Error(result?.message || 'link_indisponivel');
+      setLinkModal({ name: row.professional.name, link: result.link, expiresAt: result.expiresAt });
+      await fetchData();
+    } catch (err) {
+      console.error('Erro ao gerar link de NF:', err);
+      toast.error('Não foi possível gerar o link de envio. Tente de novo ou use "Lançar nota recebida".');
+    } finally {
+      setLinkingId(null);
+    }
+  };
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(linkModal.link);
+      toast.success('Link copiado.');
+    } catch {
+      toast.error('Não foi possível copiar. Selecione o link e copie manualmente.');
+    }
+  };
+
+  const openNfseModal = (professionalId = '') => {
+    setNfseProfessionalId(professionalId);
+    setShowNfseModal(true);
+  };
+
+  // Precisa enviar: sem nota, ou com a última nota rejeitada pelo RH.
+  const needsInvoice = (professionalId) => {
+    const doc = nfByProfessional.get(professionalId);
+    return !doc || doc.meta?.status === 'rejeitado';
+  };
+
   const handleNotifyPending = async () => {
-    const pendingRows = production.filter(
-      (row) => !nfByProfessional.has(row.professional.id) && !noticeByProfessional.has(row.professional.id)
+    const pendingRows = production.filter((row) =>
+      needsInvoice(row.professional.id)
+      && invoiceLinkState(noticeByProfessional.get(row.professional.id)) !== 'valido'
     );
 
     if (pendingRows.length === 0) {
@@ -224,11 +279,29 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
   };
 
   const handlePrint = () => {
-    window.print();
+    const cell = 'padding:6px;border:1px solid #cbd5e1;';
+    const rows = production.map((r) => `
+      <tr>
+        <td style="${cell}">${esc(r.professional.name)}</td>
+        <td style="${cell}">${esc(unitName(r.professional.unitId))}</td>
+        <td style="${cell}text-align:center;">${r.daysPresent}</td>
+        <td style="${cell}text-align:center;">${r.totalHours.toFixed(1)}</td>
+        <td style="${cell}text-align:center;">${r.shiftsPresent}</td>
+        <td style="${cell}text-align:center;">${r.sundayShiftsPresent}</td>
+        <td style="${cell}text-align:right;">${fmtBRL(r.totalPayable)}</td>
+      </tr>`).join('');
+    const head = ['Prestador', 'Unidade', 'Dias', 'Horas', 'Módulos entregues', 'Módulos em domingo', 'Honorários']
+      .map((h) => `<th style="${cell}text-align:left;">${h}</th>`).join('');
+    printPayrollDocument({
+      title: 'Apuração de Produção PJ',
+      subtitle: `Competência: ${monthKey.slice(5)}/${monthKey.slice(0, 4)}`,
+      bodyHtml: `<table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody>
+        <tfoot><tr><td colspan="6" style="${cell}font-weight:bold;">Total</td><td style="${cell}text-align:right;font-weight:bold;">${fmtBRL(total)}</td></tr></tfoot></table>`,
+    });
   };
 
   const handleExportCSV = () => {
-    const headers = 'Prestador,Dias com Presença,Total de Horas,Módulos Matutinos,Módulos Vespertinos,Módulos Entregues,Preço do Módulo,Módulos em Domingo,Diária Extra de Domingo,Honorários,Status NF,Valor NF\n';
+    const headers = 'Prestador,Unidade,Dias com Presença,Total de Horas,Módulos Matutinos,Módulos Vespertinos,Módulos Entregues,Preço do Módulo,Módulos em Domingo,Diária Extra de Domingo,Honorários,Status NF,Valor NF\n';
     const rows = production
       .map((row) => {
         const nfDoc = nfByProfessional.get(row.professional.id);
@@ -236,6 +309,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
         const nfValor = nfDoc?.meta?.valor ? Number(nfDoc.meta.valor).toFixed(2) : '0.00';
         return [
           `"${row.professional.name}"`,
+          `"${unitName(row.professional.unitId)}"`,
           row.daysPresent,
           row.totalHours.toFixed(2),
           row.morningShifts,
@@ -266,24 +340,24 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
     );
   }
 
+  if (failed) {
+    return (
+      <div className="p-6 text-center text-xs text-red-700">
+        Não foi possível carregar a apuração PJ.{' '}
+        <button onClick={fetchData} className="font-semibold underline">Tentar de novo</button>
+      </div>
+    );
+  }
+
   return (
-    <div className="bg-white rounded-xl shadow-md overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-          <FileText size={20} className="text-teal-600" /> {labels.production || 'Apuração de Produção'}
-        </h2>
-        <div className="flex items-center gap-2">
-          <input
-            type="month"
-            value={monthKey}
-            onChange={(e) => setMonthKey(e.target.value)}
-            className="p-2 border border-gray-300 rounded-lg text-xs bg-white font-medium"
-          />
+    <div>
+      <div className="p-3 border-b border-gray-100 flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setShowNfseModal(true)}
+            onClick={() => openNfseModal()}
             className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-3 rounded-lg text-xs transition-colors shadow-sm"
           >
-            <Upload size={14} /> Anexar NFSe Manual
+            <Upload size={14} /> Lançar nota recebida
           </button>
           <button
             onClick={() => setShowDispatchConfigModal(true)}
@@ -318,6 +392,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
           <thead>
             <tr className="bg-gray-50 text-gray-600 border-b border-gray-100">
               <th className="p-3 font-semibold">Prestador</th>
+              <th className="p-3 font-semibold">Unidade</th>
               <th className="p-3 font-semibold">Dias</th>
               <th className="p-3 font-semibold">Horas</th>
               <th className="p-3 font-semibold">Módulos (M/V)</th>
@@ -332,11 +407,12 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
           </thead>
           <tbody className="divide-y divide-gray-100">
             {production.length === 0 ? (
-              <tr><td colSpan={11} className="p-8 text-center text-gray-400">Nenhum prestador nesta unidade.</td></tr>
+              <tr><td colSpan={12} className="p-8 text-center text-gray-400">Nenhum prestador nesta unidade.</td></tr>
             ) : (
               production.map((row) => {
                 const notice = noticeByProfessional.get(row.professional.id);
                 const nfDoc = nfByProfessional.get(row.professional.id);
+                const linkState = invoiceLinkState(notice);
                 const isNotifying = notifyingId === row.professional.id;
 
                 const nfMeta = nfDoc?.meta || null;
@@ -353,6 +429,7 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
                       <div>{row.professional.name}</div>
                       {row.professional.cnpj && <div className="text-[10px] text-gray-400 font-normal">{row.professional.cnpj}</div>}
                     </td>
+                    <td className="p-3 text-gray-600">{unitName(row.professional.unitId)}</td>
                     <td className="p-3 text-gray-600">{row.daysPresent}</td>
                     <td className="p-3 text-gray-600">{row.totalHours.toFixed(1)}h</td>
                     <td className="p-3 text-gray-600">{row.morningShifts} / {row.afternoonShifts}</td>
@@ -408,15 +485,20 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
                             {isOpening ? <Loader2 size={10} className="animate-spin" /> : <Eye size={10} />} Ver PDF
                           </button>
                         </div>
+                      ) : linkState === 'valido' ? (
+                        <span className="text-[10px] text-slate-600">Aguardando envio<br />link até {new Date(notice.expiresAt || new Date(notice.sentAt).getTime() + 15 * 86400000).toLocaleDateString('pt-BR')}</span>
+                      ) : linkState === 'vencido' ? (
+                        <span className="text-[10px] font-semibold text-rose-700">Link vencido</span>
                       ) : (
-                        <span className="text-[10px] text-slate-400 italic">Pendente envio</span>
+                        <span className="text-[10px] text-slate-500">Não avisado</span>
                       )}
                     </td>
 
                     {/* Coluna de Ações do RH */}
                     <td className="p-3 text-right">
-                      {nfDoc ? (
-                        <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {nfDoc && (
+                        <>
                           {nfStatus !== 'aprovado' && (
                             <button
                               onClick={() => handleApproveNf(row.professional.id, nfDoc.doc_key, nfMeta)}
@@ -438,8 +520,10 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
                               <XCircle size={11} /> Rejeitar
                             </button>
                           )}
-                        </div>
-                      ) : (
+                        </>
+                      )}
+                      {needsInvoice(row.professional.id) && (
+                        <>
                         <button
                           onClick={() => handleNotifyOne(row.professional.id)}
                           disabled={isNotifying}
@@ -451,7 +535,24 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
                           {isNotifying ? <Loader2 size={11} className="animate-spin" /> : <Bell size={11} />}
                           {notice ? 'Reenviar link' : 'Avisar PJ'}
                         </button>
+                        <button
+                          onClick={() => handleGetLink(row)}
+                          disabled={linkingId === row.professional.id}
+                          title="Gerar link para mandar por WhatsApp"
+                          className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50"
+                        >
+                          {linkingId === row.professional.id ? <Loader2 size={11} className="animate-spin" /> : <Link2 size={11} />} Copiar link
+                        </button>
+                        <button
+                          onClick={() => openNfseModal(row.professional.id)}
+                          title="Lançar uma nota que chegou por WhatsApp ou e-mail"
+                          className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
+                        >
+                          <Upload size={11} /> Lançar nota
+                        </button>
+                        </>
                       )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -461,12 +562,12 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
           {production.length > 0 && (
             <tfoot>
               <tr className="bg-gray-50 border-t border-gray-200 font-semibold text-gray-700">
-                <td className="p-3" colSpan={4}>Total da competência</td>
+                <td className="p-3" colSpan={5}>Total PJ</td>
                 <td className="p-3">{production.reduce((acc, r) => acc + r.shiftsPresent, 0)}</td>
                 <td className="p-3"></td>
                 <td className="p-3">{production.reduce((acc, r) => acc + r.sundayShiftsPresent, 0)}</td>
                 <td className="p-3 text-right">{fmtBRL(production.reduce((acc, r) => acc + r.sundayBonusTotal, 0))}</td>
-                <td className="p-3 text-right text-teal-900 font-extrabold">{fmtBRL(production.reduce((acc, r) => acc + r.totalPayable, 0))}</td>
+                <td className="p-3 text-right text-teal-900 font-extrabold">{fmtBRL(total)}</td>
                 <td className="p-3 text-center">
                   <span className="text-[10px] text-gray-500">
                     {production.filter((r) => nfByProfessional.get(r.professional.id)?.meta?.status === 'aprovado').length} aprovada(s)
@@ -479,8 +580,26 @@ export default function ProducaoProfissionaisTab({ filterUnit, restrictedUnitIds
         </table>
       </div>
 
+      {linkModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setLinkModal(null)}>
+          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl p-5 space-y-3" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Link de envio da nota">
+            <h3 className="text-sm font-bold text-gray-800">Link de envio da nota</h3>
+            <p className="text-xs text-gray-600">
+              Mande este link só para <strong>{linkModal.name}</strong>. Vale até {new Date(linkModal.expiresAt).toLocaleDateString('pt-BR')}.
+            </p>
+            <input readOnly value={linkModal.link} onFocus={(e) => e.target.select()} className="w-full p-2.5 border border-gray-300 rounded-lg text-xs bg-gray-50" />
+            <div className="flex gap-2">
+              <button onClick={() => setLinkModal(null)} className="flex-1 py-2.5 border border-gray-300 text-gray-700 font-semibold rounded-lg text-xs hover:bg-gray-50">Fechar</button>
+              <button onClick={handleCopyLink} className="flex-1 py-2.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg text-xs">Copiar link</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <NfseUploadModal
         isOpen={showNfseModal}
+        initialProfessionalId={nfseProfessionalId}
+        initialCompetencia={monthKey}
         onClose={() => {
           setShowNfseModal(false);
           fetchData();

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
+import useFocusPerson from '../../hooks/useFocusPerson';
 import {
   FileText, Save, Loader2, Upload, Eye, Trash, X, Download,
 } from 'lucide-react';
@@ -7,7 +8,7 @@ import { supabase } from '../../supabase';
 import { createDebounced } from '../../utils/debounce';
 import { mapInternFromDb, mapUnitFromDb, fileToBase64, downloadNameForDataUrl, INTERN_SELECT_FIELDS } from '../../utils/mappings';
 
-export default function AcompanhamentoTab({ filterUnit, restrictedUnitIds = [] }) {
+export default function AcompanhamentoTab({ filterUnit, restrictedUnitIds = [], focus }) {
   const [interns, setInterns] = useState([]);
   const [units, setUnits] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -29,6 +30,8 @@ export default function AcompanhamentoTab({ filterUnit, restrictedUnitIds = [] }
   ]);
   const [viewDocName, setViewDocName] = useState('');
   const [viewDocType, setViewDocType] = useState('');
+
+  useFocusPerson(focus, interns, (i) => setSelectedActivityIntern(i.id));
 
   // Carregar dados de acompanhamento
   const fetchData = useCallback(async () => {

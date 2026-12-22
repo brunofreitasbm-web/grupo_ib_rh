@@ -6,9 +6,7 @@ import {
   Users, Plus, Pencil, Trash2, Save, Crosshair, Building2, Timer,
   Camera, Video, Check, Eye, Trash, Upload, Printer, Calendar, FolderOpen, Search,
   ScanFace, RefreshCw, CheckCircle2, AlertCircle, Sparkles, GraduationCap, Briefcase, UserCheck,
-  PanelLeftClose, PanelLeftOpen, LayoutDashboard, ClipboardList, TrendingUp, Wallet, Bell,
-  CalendarCheck, Receipt, Calculator, Palmtree, Stethoscope, UserMinus, Scale, Cake, UserSearch, FileSignature,
-  Settings, ChevronRight, CalendarDays
+  PanelLeftClose, PanelLeftOpen, ChevronRight,
 } from 'lucide-react';
 import { getFaceDescriptor, getMirroredFaceDescriptor, compareFaces, loadModels, toCanvasOrImage } from './utils/faceBiometrics';
 import {
@@ -47,6 +45,8 @@ import { supabase } from './supabase';
 import Omnibar from './components/Omnibar';
 import ErrorBoundary from './components/ErrorBoundary';
 import lazyWithRetry from './utils/lazyWithRetry';
+import { GENERAL_NAV, MODULE_NAV, SYSTEM_NAV, HOME_TAB, isGeneralTab, restoreNav } from './config/adminNav';
+import { PERSON_TYPES } from './utils/teamRoster';
 import { toast } from 'sonner';
 // Abas administrativas carregadas sob demanda (code-splitting): reduz o bundle
 // inicial para usuários que só usam o quiosque de ponto (ex.: estagiários).
@@ -54,6 +54,11 @@ import { toast } from 'sonner';
 const DashboardTab = INTERNS_DASHBOARD_ENABLED
   ? lazyWithRetry(() => import('./components/tabs/DashboardTab'))
   : null;
+// Seção "Geral": CLT, estágio e PJ na mesma tela.
+const DashboardGeralTab = lazyWithRetry(() => import('./components/tabs/DashboardGeralTab'));
+const EquipeTab = lazyWithRetry(() => import('./components/tabs/EquipeTab'));
+const ApuracaoGeralTab = lazyWithRetry(() => import('./components/tabs/ApuracaoGeralTab'));
+const FeriasTab = lazyWithRetry(() => import('./components/tabs/FeriasTab'));
 const FrequenciaTab = lazyWithRetry(() => import('./components/tabs/FrequenciaTab'));
 const EscalaTab = lazyWithRetry(() => import('./components/tabs/EscalaTab'));
 const EstagiariosTab = lazyWithRetry(() => import('./components/tabs/EstagiariosTab'));
@@ -61,10 +66,7 @@ const AcompanhamentoTab = lazyWithRetry(() => import('./components/tabs/Acompanh
 const FinanceiroTab = lazyWithRetry(() => import('./components/tabs/FinanceiroTab'));
 const OcorrenciasTab = lazyWithRetry(() => import('./components/tabs/OcorrenciasTab'));
 const EncerramentoTab = lazyWithRetry(() => import('./components/tabs/EncerramentoTab'));
-const DocumentosTab = lazyWithRetry(() => import('./components/tabs/DocumentosTab'));
 const DossieTab = lazyWithRetry(() => import('./components/tabs/DossieTab'));
-const AlertasRhTab = lazyWithRetry(() => import('./components/tabs/AlertasRhTab'));
-const AniversariantesTab = lazyWithRetry(() => import('./components/tabs/AniversariantesTab'));
 const ContratosTab = lazyWithRetry(() => import('./components/tabs/ContratosTab'));
 const ConfiguracoesTab = lazyWithRetry(() => import('./components/tabs/ConfiguracoesTab'));
 const BancoTalentosTab = lazyWithRetry(() => import('./components/tabs/BancoTalentosTab'));
@@ -73,21 +75,15 @@ const BancoTalentosTab = lazyWithRetry(() => import('./components/tabs/BancoTale
 const DashboardProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DashboardProfissionaisTab'));
 const ProfissionaisTab = lazyWithRetry(() => import('./components/tabs/ProfissionaisTab'));
 const PresencaProfissionaisTab = lazyWithRetry(() => import('./components/tabs/PresencaProfissionaisTab'));
-const ProducaoProfissionaisTab = lazyWithRetry(() => import('./components/tabs/ProducaoProfissionaisTab'));
-const DocumentosProfissionaisTab = lazyWithRetry(() => import('./components/tabs/DocumentosProfissionaisTab'));
 // Abas do módulo Funcionários CLT (empregados) — terceiro tipo de vínculo do
 // hub de RH, ao lado de Estagiários e Profissionais PJ (ver plano do módulo).
 const DashboardFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DashboardFuncionariosTab'));
 const FuncionariosTab = lazyWithRetry(() => import('./components/tabs/FuncionariosTab'));
 const DossieFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DossieFuncionariosTab'));
-const DocumentosFuncionariosTab = lazyWithRetry(() => import('./components/tabs/DocumentosFuncionariosTab'));
 const PontoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/PontoFuncionariosTab'));
-const ApuracaoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/ApuracaoFuncionariosTab'));
-const FeriasTab = lazyWithRetry(() => import('./components/tabs/FeriasTab'));
 const SaudeOcupacionalTab = lazyWithRetry(() => import('./components/tabs/SaudeOcupacionalTab'));
 const OcorrenciasFuncionariosTab = lazyWithRetry(() => import('./components/tabs/OcorrenciasFuncionariosTab'));
 const EncerramentoFuncionariosTab = lazyWithRetry(() => import('./components/tabs/EncerramentoFuncionariosTab'));
-const AlertasFuncionariosTab = lazyWithRetry(() => import('./components/tabs/AlertasFuncionariosTab'));
 // Abas do módulo Freelance (trabalhos pontuais) — quarta categoria de vínculo
 // do hub, ao lado de Estagiários/Profissionais PJ/Funcionários CLT (ver
 // src/config/freelanceConstants.js e a migração 20260927100000_freelance_module.sql).
@@ -97,7 +93,6 @@ const ConformidadeFreelanceTab = lazyWithRetry(() => import('./components/tabs/C
 import BiometricEnrollment from './components/BiometricEnrollment';
 import ProfessionalKiosk from './components/ProfessionalKiosk';
 import EmployeeKiosk from './components/EmployeeKiosk';
-import NfseUploadModal from './components/NfseUploadModal';
 import RecuperarSenha from './components/RecuperarSenha';
 import PublicPayrollUploadModal from './components/PublicPayrollUploadModal';
 import { createDebounced, isAuditRecordEvent } from './utils/debounce';
@@ -106,6 +101,7 @@ import { fetchInternBiometry } from './utils/internBiometry';
 import useInternPhotos from './hooks/useInternPhotos';
 import { useBackHandler } from './hooks/useBackHandler';
 import { withAppClaims } from './utils/sessionClaims';
+import { checkBeforeValidation } from './utils/admissionDocs';
 import { verificarRecadastro } from './utils/recadastro';
 // Autocadastro de Profissionais PJ (sem sessão) — carregado sob demanda para
 // não engordar o bundle inicial do quiosque (ver plano do módulo de autocadastro PJ).
@@ -225,7 +221,7 @@ function LiveClock({ showDate = false }) {
 export default function App() {
   const [user, setUser] = useState(null);
   const [currentView, setCurrentView] = useState('kiosk'); // 'landing' | 'kiosk' | 'admin'
-  const [activeAdminTab, setActiveAdminTab] = useState(INTERNS_HOME_TAB);
+  const [activeAdminTab, setActiveAdminTab] = useState(HOME_TAB);
   // Módulo do painel administrativo: estagiários (padrão) ou Profissionais PJ.
   // Mantidos em telas totalmente separadas — nenhum componente é compartilhado
   // entre os dois exceto Configurações (ver plano do módulo PJ).
@@ -251,11 +247,11 @@ export default function App() {
   });
   // Abas do painel admin já visitadas: cada aba só monta (e carrega seu chunk/dados)
   // na primeira visita e depois fica montada, preservando filtros e rascunhos.
-  const [visitedAdminTabs, setVisitedAdminTabs] = useState(() => new Set([INTERNS_HOME_TAB]));
+  const [visitedAdminTabs, setVisitedAdminTabs] = useState(() => new Set([HOME_TAB]));
   // Rede de segurança: qualquer origem (estado, localStorage, rota) que tente abrir
   // 'dashboard' com a flag desligada é redirecionada para a aba inicial.
   useEffect(() => {
-    if (activeAdminTab !== guardInternsTab(activeAdminTab)) setActiveAdminTab(INTERNS_HOME_TAB);
+    if (activeAdminTab !== guardInternsTab(activeAdminTab)) setActiveAdminTab(HOME_TAB);
   }, [activeAdminTab]);
   useEffect(() => {
     setVisitedAdminTabs((prev) => (prev.has(activeAdminTab) ? prev : new Set(prev).add(activeAdminTab)));
@@ -287,7 +283,6 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentView, toggleSidebar]);
-  const [showGlobalNfseModal, setShowGlobalNfseModal] = useState(false);
 
   // Pré-carrega os modelos de biometria facial assim que o app monta, para que
   // o cadastro público (onde o upload da foto tem só 20s de orçamento total)
@@ -298,8 +293,10 @@ export default function App() {
 
   const handleOmnibarAction = (action, internId) => {
     if (action === 'view_dossie') {
+      setAdminModule('interns');
       setActiveAdminTab('admissional');
     } else if (action === 'new_occurrence') {
+      setAdminModule('interns');
       setActiveAdminTab('ocorrencias');
     } else if (action === 'view_reports') {
       setActiveAdminTab('financeiro');
@@ -440,6 +437,18 @@ export default function App() {
 
   // Filtro por unidade (histórico + exportação)
   const [filterUnit, setFilterUnit] = useState('all');
+  // Filtro próprio das telas da seção "Geral" (abrem com todas as unidades).
+  const [generalUnit, setGeneralUnit] = useState('all');
+  // Pessoa escolhida em Equipe/Férias para abrir na tela do módulo dela.
+  const [focusPerson, setFocusPerson] = useState(null);
+  const openPersonIn = (person, tab, module) => {
+    if (visibleUnits.some((u) => u.id === person.unitId)) setFilterUnit(person.unitId);
+    setAdminModule(module);
+    setFocusPerson({ tab, id: person.id, nonce: Date.now() });
+    setActiveAdminTab(tab);
+  };
+  const openCadastro = (person) => openPersonIn(person, PERSON_TYPES[person.type].tab, PERSON_TYPES[person.type].module);
+  const focusFor = (tab) => (focusPerson?.tab === tab ? focusPerson : null);
   const [showPublicPayrollModal, setShowPublicPayrollModal] = useState(false);
 
   // Workspace administrativo: qual grupo de unidades está sendo exibido.
@@ -664,7 +673,6 @@ export default function App() {
   const [chatMessage, setChatMessage] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [chatFeedback, setChatFeedback] = useState('');
-  const [pendingChatCount, setPendingChatCount] = useState(0);
 
   // Auto-selecionar ID do estagiário se estiver logado individualmente
   useEffect(() => {
@@ -714,27 +722,15 @@ export default function App() {
   // interna à mais externa: modais → painel admin (aba, módulo) → telas cheias
   // abertas a partir do quiosque → seleção do quiosque. Na raiz (quiosque sem
   // seleção / painel admin no módulo e aba iniciais) não bloqueia: sai do site.
-  const ADMIN_MODULE_HOME_TAB = {
-    interns: INTERNS_HOME_TAB,
-    professionals: 'pj_dashboard',
-    employees: 'clt_dashboard',
-    freelance: 'freelance_freelancers',
-  };
-  const adminHomeTab = ADMIN_MODULE_HOME_TAB[adminModule] || INTERNS_HOME_TAB;
   const backLayers = [
     { active: !!confirmModalState, back: () => { confirmModalState.resolve(false); setConfirmModalState(null); } },
     { active: !!(activeTemplate || viewingMinutaIntern), back: () => { setActiveTemplate(null); setViewingMinutaIntern(null); } },
     { active: !!viewDocBase64, back: () => setViewDocBase64(null) },
     { active: !!selectedRecordPhoto, back: () => setSelectedRecordPhoto(null) },
     { active: showOccurrenceModal, back: () => setShowOccurrenceModal(false) },
-    { active: showGlobalNfseModal, back: () => setShowGlobalNfseModal(false) },
     { active: showPublicPayrollModal, back: () => setShowPublicPayrollModal(false) },
     { active: currentView === 'admin' && isOmnibarOpen, back: () => setIsOmnibarOpen(false) },
-    { active: currentView === 'admin' && activeAdminTab !== adminHomeTab, back: () => setActiveAdminTab(adminHomeTab) },
-    {
-      active: currentView === 'admin' && adminModule !== 'interns',
-      back: () => { setAdminModule('interns'); setActiveAdminTab(INTERNS_HOME_TAB); },
-    },
+    { active: currentView === 'admin' && activeAdminTab !== HOME_TAB, back: () => setActiveAdminTab(HOME_TAB) },
     {
       active: ['recadastro', 'autogestao_biometria', 'pj_autocadastro', 'clt_autocadastro', 'clt_biometria_autogestao'].includes(currentView),
       back: () => setCurrentView('kiosk'),
@@ -869,22 +865,10 @@ export default function App() {
     try {
       const saved = JSON.parse(localStorage.getItem(adminNavKey) || 'null');
       if (!saved) return;
-      const moduleEnabled = {
-        interns: true,
-        professionals: !!BRANDING.showProfessionalsModule,
-        employees: !!BRANDING.showEmployeesModule,
-        freelance: !!BRANDING.showFreelanceModule,
-      };
-      const prefix = { interns: '', professionals: 'pj_', employees: 'clt_', freelance: 'freelance_' };
-      const commonTabs = ['contratos', 'aniversariantes', 'banco_talentos', 'financeiro', 'configuracoes'];
-      const internTabs = [...(INTERNS_DASHBOARD_ENABLED ? ['dashboard'] : []), 'estagiarios', 'documentos', 'frequencia', 'escala', 'admissional', 'acompanhamento', 'ocorrencias', 'finalizacao', 'rh'];
-      const mod = moduleEnabled[saved.module] ? saved.module : null;
-      if (!mod) return;
-      const tabOk = commonTabs.includes(saved.tab)
-        || (mod === 'interns' ? internTabs.includes(saved.tab) : String(saved.tab).startsWith(prefix[mod]));
+      const nav = restoreNav(saved);
       if (saved.workspace && canSwitchWorkspace && WORKSPACES[saved.workspace]) setAdminWorkspace(saved.workspace);
-      setAdminModule(mod);
-      if (tabOk) setActiveAdminTab(saved.tab);
+      setAdminModule(nav.module);
+      setActiveAdminTab(nav.tab);
     } catch { /* storage indisponível ou JSON inválido: mantém o padrão */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminNavKey]);
@@ -943,28 +927,6 @@ export default function App() {
     }
   }, [user]);
 
-  const fetchPendingChatCount = useCallback(async () => {
-    if (!BRANDING.showSupervisionChat) return;
-    if (!user || user.user_metadata?.role !== 'supervisor') return;
-    // Contagem no servidor (HEAD + count exact): evita baixar todas as linhas de
-    // supervisor_chat. `geo->>status` = 'pending' só casa se geo existir e status for 'pending'.
-    const { count, error } = await supabase
-      .from('records')
-      .select('id', { count: 'exact', head: true })
-      .eq('action', 'supervisor_chat')
-      .eq('geo->>status', 'pending');
-
-    if (!error && typeof count === 'number') {
-      setPendingChatCount(count);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (!BRANDING.showSupervisionChat) return;
-    if (user && user.user_metadata?.role === 'supervisor') {
-      fetchPendingChatCount();
-    }
-  }, [user, fetchPendingChatCount]);
 
   useEffect(() => {
     const handleOnline = async () => {
@@ -1023,23 +985,15 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     fetchRecords();
-    const isSupervisor = user.user_metadata?.role === 'supervisor';
     // Refetch agrupado (trailing 3s): rajadas de eventos disparam uma única busca.
     const refetchRecords = createDebounced(() => {
       fetchRecords();
-      if (BRANDING.showSupervisionChat && isSupervisor) fetchPendingChatCount();
     });
     const channel = supabase
       .channel('records-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, (payload) => {
         // Escritas do motor de auditoria não devem causar refetch (evita loop).
         if (isAuditRecordEvent(payload)) return;
-        if (BRANDING.showSupervisionChat && isSupervisor && payload.eventType === 'INSERT' && payload.new?.action === 'supervisor_chat') {
-          toast.info(`Novo chamado recebido de ${payload.new.intern_name}: "${payload.new.justification?.substring(0, 30)}..."`, {
-            onClick: () => setActiveAdminTab('rh'),
-            autoClose: 8000
-          });
-        }
         refetchRecords();
       })
       .subscribe();
@@ -1047,7 +1001,7 @@ export default function App() {
       refetchRecords.cancel();
       supabase.removeChannel(channel);
     };
-  }, [user, fetchRecords, fetchPendingChatCount]);
+  }, [user, fetchRecords]);
 
   // 3. Lista de estagiários
   const fetchInterns = useCallback(async () => {
@@ -2618,9 +2572,10 @@ export default function App() {
   };
 
   const handleApproveRegistration = async (internId) => {
-    const ok = await askConfirm("Deseja realmente aprovar e validar o recadastro deste estagiário?");
-    if (!ok) return;
     try {
+      const check = await checkBeforeValidation('estagio', { id: internId });
+      if (check.error) { toast.error(check.error, { duration: 12000 }); return; }
+      if (!(await askConfirm(`Deseja realmente aprovar e validar o recadastro deste estagiário?${check.warning}`))) return;
       const { error } = await supabase
         .from('interns')
         .update({ registration_status: 'validated' })
@@ -3002,55 +2957,6 @@ export default function App() {
       console.error('Erro ao deletar ocorrência:', err);
       toast.error('Erro ao excluir ocorrência.');
     }
-  };
-
-  const getInternRhMetrics = (intern) => {
-    const start = new Date(intern.startDate || intern.timestamp || new Date());
-    const end = new Date(intern.endDate || new Date());
-    const lastReport = intern.lastReportDate ? new Date(intern.lastReportDate) : null;
-    const now = new Date();
-
-    const diffMonthsTotal = (end - start) / (1000 * 60 * 60 * 24 * 30.4375);
-    const monthsWorked = Math.max(0, (now - start) / (1000 * 60 * 60 * 24 * 30.4375));
-    
-    const isExceededLegalLimit = diffMonthsTotal > 24;
-    const timeRemainingDays = Math.ceil((end - now) / (1000 * 60 * 60 * 24));
-
-    const recessAccrued = monthsWorked * 2.5;
-    const recessTaken = Number(intern.recessDaysTaken) || 0;
-    const recessBalance = Math.max(0, recessAccrued - recessTaken);
-
-    let reportOverdue = false;
-    let reportAgeMonths = 0;
-    if (lastReport) {
-      reportAgeMonths = (now - lastReport) / (1000 * 60 * 60 * 24 * 30.4375);
-      if (reportAgeMonths > 6) {
-        reportOverdue = true;
-      }
-    } else {
-      if (monthsWorked > 6) {
-        reportOverdue = true;
-      }
-    }
-
-    const uploadedDocsCount = Object.keys(intern.documents || {}).length;
-    const isAdmissionalComplete = uploadedDocsCount === ADMISSIONAL_DOCUMENTS.length;
-
-    return {
-      start,
-      end,
-      monthsWorked,
-      diffMonthsTotal,
-      isExceededLegalLimit,
-      timeRemainingDays,
-      recessAccrued,
-      recessTaken,
-      recessBalance,
-      reportOverdue,
-      reportAgeMonths,
-      uploadedDocsCount,
-      isAdmissionalComplete,
-    };
   };
 
   // ---- Exportação CSV ----
@@ -3624,26 +3530,16 @@ export default function App() {
                   </div>
 
                   <div className="border-t border-gray-100 pt-4 mt-2 space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowGlobalNfseModal(true)}
-                      className="w-full p-3.5 border-2 border-emerald-300 rounded-xl bg-emerald-50/70 hover:bg-emerald-100 hover:border-emerald-500 transition-all flex items-center justify-between text-left group shadow-sm"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-emerald-600 text-white rounded-lg group-hover:scale-105 transition-all shadow-sm">
-                          <FileText size={18} />
-                        </div>
-                        <div>
-                          <h4 className="font-bold text-emerald-900 text-xs">
-                            <span>Enviar NFSe (Nota Fiscal PDF)</span>
-                          </h4>
-                          <p className="text-[10px] text-emerald-700">Upload mensal da NFSe para repasse</p>
-                        </div>
+                    {/* Sem identificação não dá para gravar a nota: o envio é pelo link do RH ou dentro do tablet da unidade. */}
+                    <div className="w-full p-3.5 border border-emerald-200 rounded-xl bg-emerald-50/70 flex items-start gap-3 text-left">
+                      <div className="p-2 bg-emerald-600 text-white rounded-lg shrink-0">
+                        <FileText size={18} />
                       </div>
-                      <span className="text-emerald-700 font-bold text-xs bg-white border border-emerald-300 py-1 px-2.5 rounded-lg group-hover:bg-emerald-600 group-hover:text-white transition-all shadow-sm flex items-center gap-1">
-                        <Upload size={12} /> Enviar &rarr;
-                      </span>
-                    </button>
+                      <div>
+                        <h4 className="font-bold text-emerald-900 text-xs">Como enviar sua nota fiscal</h4>
+                        <p className="text-[11px] text-emerald-800 mt-0.5">Abra o link que o RH mandou por e-mail ou WhatsApp. Se ele venceu ou não chegou, peça um novo ao RH. Você também pode enviar pelo tablet: escolha a unidade acima.</p>
+                      </div>
+                    </div>
 
                     {BRANDING.showProfessionalSelfRegistration && (
                       <button
@@ -4520,54 +4416,10 @@ export default function App() {
           p_birthdate: cadastroForm.birthdate || null
         });
 
-        let newId = null;
-        if (createResult.error) {
-          console.warn("Tentando fallback de criação sem novos parâmetros...", createResult.error);
-          const fallbackResult = await supabase.rpc('create_intern_user', {
-            p_email: finalEmail,
-            p_password: '0000',
-            p_name: cadastroForm.name.trim(),
-            p_course: normalizeCourseValue(cadastroForm.course) || cadastroForm.course.trim(),
-            p_institution: cadastroForm.institution.trim(),
-            p_shift: cadastroForm.shift,
-            p_daily_hours: Math.min(Math.max(Number(cadastroForm.dailyHours) || 6, 1), 8),
-            p_unit_id: cadastroForm.unitId,
-            p_start_date: cadastroForm.startDate,
-            p_end_date: cadastroForm.endDate,
-            p_photo: cadastroForm.photo || null,
-            p_cpf: cadastroForm.cpf.trim() || null,
-            p_rg: cadastroForm.rg.trim() || null,
-            p_phone: cadastroForm.phone.trim() || null,
-            p_address: cadastroForm.address.trim() || null,
-            p_bank_name: cadastroForm.bankName.trim() || null,
-            p_bank_agency: cadastroForm.bankAgency.trim() || null,
-            p_bank_account: cadastroForm.bankAccount.trim() || null,
-            p_pix_key: cadastroForm.pixKey.trim() || null,
-            p_emergency_name: cadastroForm.emergencyName.trim() || null,
-            p_emergency_relationship: cadastroForm.emergencyRelationship || 'Pais',
-            p_emergency_phone: cadastroForm.emergencyPhone.trim() || null,
-            p_allowance: Number(cadastroForm.allowance) || 0
-          });
-          if (fallbackResult.error) throw fallbackResult.error;
-          newId = fallbackResult.data;
-
-          // No fallback antigo, precisamos forçar o update dos documentos (tentativa)
-          const { error: fallbackUpdateError } = await supabase
-            .from('interns')
-            .update({
-              registration_status: cadastroForm.registrationStatus || 'pending_validation',
-              documents: updatedDocs,
-              supervisor_name: cadastroForm.supervisorName.trim(),
-              birthdate: cadastroForm.birthdate || null,
-              internship_type: cadastroForm.internshipType || null
-            })
-            .eq('id', newId);
-          if (fallbackUpdateError) {
-            console.error('Erro ao gravar dados complementares do cadastro (fallback):', fallbackUpdateError);
-          }
-        } else {
-          newId = createResult.data;
-        }
+        // Sem os documentos o cadastro não é criado: qualquer falha aqui aparece para
+        // a pessoa, que pode corrigir e enviar de novo.
+        if (createResult.error) throw createResult.error;
+        const newId = createResult.data;
 
         if (!newId) {
           throw new Error("Não foi possível obter o ID do novo estagiário.");
@@ -6740,142 +6592,6 @@ export default function App() {
   };
 
   // ============================================================
-  // PAINEL: Alertas de RH e Contratos
-  // ============================================================
-  const renderRhAlertsSection = () => {
-    const filteredInterns = interns.filter(i => filterUnit === 'all' || i.unitId === filterUnit);
-    const internsRhData = filteredInterns.map(intern => {
-      const metrics = getInternRhMetrics(intern);
-      return { intern, metrics };
-    });
-
-    const activeInternsRh = internsRhData.filter(d => d.intern.active !== false);
-    const overdueReports = activeInternsRh.filter(d => d.metrics.reportOverdue);
-    const contractAlerts = activeInternsRh.filter(d => d.metrics.isExceededLegalLimit || d.metrics.timeRemainingDays < 90);
-
-    return (
-      <div className="bg-white rounded-xl shadow-md overflow-hidden">
-        <div className="p-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-            <ShieldAlert size={20} className="text-indigo-600" /> Alertas de Contratos & Recesso (RH)
-          </h2>
-          <span className="text-xs text-gray-500">Lei nº 11.788/2008</span>
-        </div>
-        <div className="p-4 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-3 bg-red-50 border border-red-100 rounded-lg text-center">
-              <span className="text-xs font-semibold text-red-700 block uppercase">Relatórios Pendentes (&gt;6 meses)</span>
-              <span className="text-2xl font-bold text-red-900">{overdueReports.length}</span>
-            </div>
-            <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg text-center">
-              <span className="text-xs font-semibold text-amber-700 block uppercase">Fim de Contrato (&lt;90 dias)</span>
-              <span className="text-2xl font-bold text-amber-900">{contractAlerts.length}</span>
-            </div>
-            <div className="p-3 bg-blue-50 border border-blue-100 rounded-lg text-center">
-              <span className="text-xs font-semibold text-blue-700 block uppercase">Estagiários Monitorados</span>
-              <span className="text-2xl font-bold text-blue-900">{activeInternsRh.length}</span>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto border border-gray-100 rounded-lg">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-gray-50 text-gray-600 uppercase tracking-wider border-b border-gray-100">
-                  <th className="p-3 font-semibold">Estagiário</th>
-                  <th className="p-3 font-semibold">Vigência do Contrato</th>
-                  <th className="p-3 font-semibold">Relatório Semestral</th>
-                  <th className="p-3 font-semibold">Recesso Remunerado (Proporcional)</th>
-                  <th className="p-3 font-semibold">Status de RH</th>
-                  <th className="p-3 font-semibold text-center">Minuta de Contrato</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {activeInternsRh.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className="p-4 text-center text-gray-400">Nenhum estagiário ativo monitorado.</td>
-                  </tr>
-                ) : (
-                  activeInternsRh.map(({ intern, metrics }) => {
-                    const progressPercent = Math.min(100, Math.round((metrics.monthsWorked / Math.max(1, metrics.diffMonthsTotal)) * 100));
-                    return (
-                      <tr key={intern.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="p-3 font-medium text-gray-800">
-                          <div className="font-bold">{intern.name}</div>
-                          <div className="text-[10px] text-gray-400 font-normal">{intern.course || 'Sem curso'} • {intern.institution || 'Sem Inst.'}</div>
-                        </td>
-                        <td className="p-3 text-slate-600">
-                          <div>{formatDate(intern.startDate)} a {formatDate(intern.endDate)}</div>
-                          <div className="w-full bg-gray-200 h-1.5 rounded-full mt-1 overflow-hidden">
-                            <div className="bg-indigo-600 h-full animate-pulse" style={{ width: `${progressPercent}%` }}></div>
-                          </div>
-                          <div className="text-[9px] text-gray-400 mt-0.5">{metrics.timeRemainingDays > 0 ? `${metrics.timeRemainingDays} dias restantes` : 'Contrato encerrado'}</div>
-                        </td>
-                        <td className="p-3">
-                          {intern.lastReportDate ? (
-                            <div>
-                              <span>Último: {formatDate(intern.lastReportDate)}</span>
-                              {metrics.reportOverdue ? (
-                                <span className="bg-red-100 text-red-800 text-[9px] font-semibold px-1.5 py-0.5 rounded block w-fit mt-1">⚠️ Atrasado ({Math.round(metrics.reportAgeMonths)}m)</span>
-                              ) : (
-                                <span className="bg-green-100 text-green-800 text-[9px] font-semibold px-1.5 py-0.5 rounded block w-fit mt-1">Regular ({Math.round(metrics.reportAgeMonths)}m)</span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-red-500 font-bold block">⚠️ Nunca entregue</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-slate-700">
-                          <div className="font-semibold text-indigo-700">Acumulado: {metrics.recessAccrued.toFixed(1)} dias</div>
-                          <div className="text-[10px] text-slate-400">Gozados: {metrics.recessTaken} dias • <strong>Saldo: {metrics.recessBalance.toFixed(1)} dias</strong></div>
-                        </td>
-                        <td className="p-3">
-                          <div className="space-y-1">
-                            {!metrics.isAdmissionalComplete ? (
-                              <span className="bg-red-600 text-white text-[9px] font-black px-2 py-1 rounded block text-center uppercase tracking-wide animate-pulse shadow-sm" title="Fluxo Admissional Incompleto">
-                                ⚠️ Pendente ({metrics.uploadedDocsCount}/6)
-                              </span>
-                            ) : (
-                              <>
-                                {metrics.isExceededLegalLimit && (
-                                  <span className="bg-red-100 text-red-800 text-[9px] font-bold px-1.5 py-0.5 rounded block text-center">Contrato &gt; 24 meses (Ilegal)</span>
-                                )}
-                                {metrics.timeRemainingDays <= 30 && metrics.timeRemainingDays > 0 && (
-                                  <span className="bg-amber-100 text-amber-800 text-[9px] font-bold px-1.5 py-0.5 rounded block text-center">Fim próximo (&lt;30d)</span>
-                                )}
-                                {!metrics.isExceededLegalLimit && metrics.timeRemainingDays > 30 && (
-                                  <span className="bg-green-100 text-green-800 text-[9px] font-bold px-1.5 py-0.5 rounded block text-center">Regularizado</span>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3 whitespace-nowrap text-center">
-                          {metrics.isAdmissionalComplete ? (
-                            <button
-                              type="button"
-                              onClick={() => setViewingMinutaIntern(intern)}
-                              className="inline-flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-2.5 py-1.5 rounded-lg shadow-sm text-[10px] transition-colors"
-                              title="Clique para visualizar, baixar ou imprimir a minuta do contrato"
-                            >
-                              <FileText size={12} /> Gerar Minuta
-                            </button>
-                          ) : (
-                            <span className="text-[10px] text-gray-400 italic">Fluxo incompleto</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // ============================================================
   // PAINEL: Fluxo Admissional (Checklist e Upload)
   // ============================================================
   const renderAdmissionalSection = () => {
@@ -8552,60 +8268,6 @@ export default function App() {
   // PAINEL DA SUPERVISÃO (admin)
   // ============================================================
   const renderAdmin = () => {
-    const internNavItems = [
-      ...(INTERNS_DASHBOARD_ENABLED ? [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }] : []),
-      { id: 'estagiarios',     label: 'Estagiários',             icon: GraduationCap },
-      { id: 'documentos',      label: 'Documentos',              icon: Printer },
-      { id: 'frequencia',      label: 'Frequência',              icon: ClipboardList },
-      { id: 'escala',          label: 'Escala',                  icon: CalendarDays },
-      { id: 'admissional',    label: 'Documentos Admissionais', icon: FolderOpen },
-      { id: 'acompanhamento',  label: 'Acompanhamento & Recesso', icon: TrendingUp },
-      { id: 'ocorrencias',     label: 'Abonos & Ocorrências',    icon: AlertTriangle },
-      { id: 'finalizacao',     label: 'Desligamento / Rescisão', icon: Lock },
-      { id: 'rh',              label: 'Alertas & Pendências',    icon: Bell },
-    ];
-
-    const professionalLabels = BRANDING.professionalLabels || { plural: 'Profissionais PJ' };
-    const professionalNavItems = [
-      { id: 'pj_dashboard',     label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'pj_profissionais', label: professionalLabels.plural || 'Profissionais PJ', icon: Users },
-      { id: 'pj_presenca',      label: professionalLabels.presence || 'Registro de Presença', icon: CalendarCheck },
-      { id: 'pj_producao',      label: professionalLabels.production || 'Apuração de Produção', icon: Receipt },
-      { id: 'pj_documentos',    label: 'Contratos & Notas Fiscais', icon: FileText },
-    ];
-
-    const employeeLabels = BRANDING.employeeLabels || { plural: 'Funcionários CLT' };
-    const employeeNavItems = [
-      { id: 'clt_dashboard',     label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'clt_funcionarios',  label: employeeLabels.plural || 'Funcionários CLT', icon: Briefcase },
-      { id: 'clt_dossie',        label: 'Documentos Admissionais', icon: FolderOpen },
-      { id: 'clt_documentos',    label: 'Contratos & Termos',      icon: FileText },
-      { id: 'clt_ponto',         label: employeeLabels.timesheet || 'Ponto Eletrônico', icon: Timer },
-      { id: 'clt_apuracao',      label: 'Apuração Mensal',         icon: Calculator },
-      { id: 'clt_ferias',        label: 'Férias',                  icon: Palmtree },
-      { id: 'clt_saude',         label: 'Saúde Ocupacional',       icon: Stethoscope },
-      { id: 'clt_ocorrencias',   label: 'Ocorrências',             icon: AlertTriangle },
-      { id: 'clt_encerramento',  label: 'Desligamento / Rescisão', icon: UserMinus },
-      { id: 'clt_alertas',       label: 'Alertas & Pendências',    icon: Bell },
-    ];
-
-    const freelanceLabels = BRANDING.freelanceLabels || { plural: 'Freelancers', jobs: 'Trabalhos (OS)' };
-    const freelanceNavItems = [
-      { id: 'freelance_freelancers',   label: freelanceLabels.plural || 'Freelancers', icon: Users },
-      { id: 'freelance_trabalhos',     label: freelanceLabels.jobs || 'Trabalhos (OS)', icon: FileText },
-      { id: 'freelance_conformidade',  label: 'Conformidade', icon: Scale },
-    ];
-
-    const showTalentBank = WORKSPACES[adminWorkspace]?.showTalentBankModule ?? BRANDING.showTalentBankModule;
-    const showFinanceModule = WORKSPACES[adminWorkspace]?.showFinanceModule ?? BRANDING.showFinanceModule ?? true;
-    const commonNavItems = [
-      { id: 'contratos',       label: 'Contratos',       icon: FileSignature },
-      { id: 'aniversariantes', label: 'Aniversariantes', icon: Cake },
-      ...(showFinanceModule ? [{ id: 'financeiro', label: 'Financeiro & Folhas', icon: Wallet }] : []),
-      ...(showTalentBank ? [{ id: 'banco_talentos', label: 'Banco de Talentos', icon: UserSearch }] : []),
-      { id: 'configuracoes',   label: 'Configurações',   icon: Settings },
-    ];
-
     // Módulos PJ, CLT e Freelance só aparecem para quem tem
     // BRANDING.showProfessionalsModule/showEmployeesModule/showFreelanceModule
     // (Grupo IB) — a Porto Terapia nunca vê o toggle nem as abas desses módulos.
@@ -8615,13 +8277,7 @@ export default function App() {
     const showModuleToggle = showProfessionalsModule || showEmployeesModule || showFreelanceModule;
     const moduleToggleCount = 1 + (showProfessionalsModule ? 1 : 0) + (showEmployeesModule ? 1 : 0) + (showFreelanceModule ? 1 : 0);
     const moduleToggleGridClass = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-2' }[moduleToggleCount] || 'grid-cols-1';
-    const adminNavItems = adminModule === 'professionals' && showProfessionalsModule
-      ? professionalNavItems
-      : adminModule === 'employees' && showEmployeesModule
-        ? employeeNavItems
-        : adminModule === 'freelance' && showFreelanceModule
-          ? freelanceNavItems
-          : internNavItems;
+    const adminNavItems = MODULE_NAV[adminModule] || MODULE_NAV.interns;
 
     // Cor predominante do módulo ativo — usada tanto no toggle quanto nas
     // abas do submenu, para que cada módulo (Estagiários/PJ/CLT/Freelance)
@@ -8652,18 +8308,21 @@ export default function App() {
       ...(showEmployeesModule ? [{ id: 'employees', label: BRANDING.employeeLabels?.plural || 'Funcionários CLT', firstTab: 'clt_dashboard', activeClass: 'bg-indigo-600 text-white border-indigo-600', idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-indigo-400' }] : []),
       ...(showFreelanceModule ? [{ id: 'freelance', label: BRANDING.freelanceLabels?.plural || 'Freelancers', firstTab: 'freelance_freelancers', activeClass: 'bg-violet-600 text-white border-violet-600', idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-violet-400' }] : []),
     ];
-    const isCommonTab = commonNavItems.some((t) => t.id === activeAdminTab);
-    const currentNavItem = [...adminNavItems, ...commonNavItems].find((t) => t.id === activeAdminTab);
-    const breadcrumbModule = isCommonTab
+    const isGeneral = isGeneralTab(activeAdminTab);
+    const currentNavItem = [...GENERAL_NAV, ...adminNavItems, ...SYSTEM_NAV].find((t) => t.id === activeAdminTab);
+    const breadcrumbModule = isGeneral || SYSTEM_NAV.some((t) => t.id === activeAdminTab)
       ? 'Geral'
       : (moduleButtons.find((m) => m.id === adminModule)?.label || 'Estagiários');
-    const breadcrumbUnit = filterUnit === 'all'
+    // As telas de "Geral" abrem com todas as unidades juntas e têm o próprio
+    // filtro; as dos módulos seguem uma unidade por vez, como sempre.
+    const shownUnit = isGeneral ? generalUnit : filterUnit;
+    const setShownUnit = isGeneral ? setGeneralUnit : setFilterUnit;
+    const breadcrumbUnit = shownUnit === 'all'
       ? 'Todas as unidades'
-      : (visibleUnits.find((u) => u.id === filterUnit)?.name || filterUnit);
+      : (visibleUnits.find((u) => u.id === shownUnit)?.name || shownUnit);
     const accentIconClass = { blue: 'bg-blue-50 text-blue-700', teal: 'bg-teal-50 text-teal-700', indigo: 'bg-indigo-50 text-indigo-700', violet: 'bg-violet-50 text-violet-700' }[moduleAccent];
     const renderNavButton = (tab) => {
       const isActive = activeAdminTab === tab.id;
-      const badge = tab.id === 'rh' && pendingChatCount > 0 ? pendingChatCount : 0;
       return (
         <button
           key={tab.id}
@@ -8680,11 +8339,6 @@ export default function App() {
             <tab.icon size={18} className="shrink-0" aria-hidden="true" />
             <span className={c ? 'md:hidden' : ''}>{tab.label}</span>
           </div>
-          {badge > 0 && (
-            <span className={`bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${c ? 'md:absolute md:top-0.5 md:right-1 md:px-1 md:min-w-[16px] md:text-[9px]' : ''}`}>
-              {badge}
-            </span>
-          )}
         </button>
       );
     };
@@ -8780,19 +8434,20 @@ export default function App() {
                 <button
                   type="button"
                   onClick={toggleSidebar}
-                  title={`Unidade: ${filterUnit === 'all' ? 'Todas as unidades' : (visibleUnits.find((u) => u.id === filterUnit)?.name || filterUnit)} — clique para alterar`}
+                  title={`Unidade: ${breadcrumbUnit} — clique para alterar`}
                   className="relative hidden md:flex w-full items-center justify-center py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-blue-400 transition-colors"
                 >
                   <Building2 size={16} />
-                  {filterUnit !== 'all' && <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-blue-600" />}
+                  {shownUnit !== 'all' && <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-blue-600" />}
                 </button>
               )}
               <select
-                value={filterUnit}
-                onChange={(e) => setFilterUnit(e.target.value)}
+                value={shownUnit}
+                onChange={(e) => setShownUnit(e.target.value)}
                 title="Filtrar por unidade"
                 className={`w-full bg-white border border-slate-200 text-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none shadow-sm ${c ? 'md:hidden' : ''}`}
               >
+                {isGeneral && <option value="all">Todas as unidades</option>}
                 {visibleUnits.map((u) => (
                   <option key={u.id} value={u.id}>{u.name}</option>
                 ))}
@@ -8823,12 +8478,16 @@ export default function App() {
 
           {/* Menus / Links */}
           <nav className={`flex-1 p-3 ${c ? 'md:px-2' : ''} space-y-1 overflow-y-auto max-h-[calc(100vh-180px)] md:max-h-none md:min-h-0 flex flex-row md:flex-col overflow-x-auto md:overflow-x-hidden`}>
-            {adminNavItems.map(renderNavButton)}
-
-            {/* Seção comum aos 3 módulos — sempre visível, independente do módulo ativo */}
-            <div className="pt-2 mt-2 border-t border-slate-200/80 flex flex-row md:flex-col gap-1 md:gap-0 space-y-0 md:space-y-1">
-              {commonNavItems.map(renderNavButton)}
-            </div>
+            {[
+              ['Geral', GENERAL_NAV],
+              [showModuleToggle ? (moduleButtons.find((m) => m.id === adminModule)?.label || 'Estagiários') : 'Estagiários', adminNavItems],
+              ['Sistema', SYSTEM_NAV],
+            ].map(([title, items], i) => (
+              <div key={title} role="group" aria-label={title} className={`flex flex-row md:flex-col gap-1 md:gap-0 md:space-y-1 ${i > 0 ? 'pl-2 border-l md:pl-0 md:border-l-0 md:pt-2 md:mt-2 md:border-t border-slate-200/80' : ''}`}>
+                <p className={`hidden md:block px-3 pb-1 text-[10px] uppercase tracking-wider font-bold text-slate-400 ${c ? 'md:hidden' : ''}`}>{title}</p>
+                {items.map(renderNavButton)}
+              </div>
+            ))}
           </nav>
 
           {/* Rodapé da Sidebar */}
@@ -8904,6 +8563,26 @@ export default function App() {
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
                   </div>
                 }>
+                  {(visitedAdminTabs.has('geral_dashboard') || activeAdminTab === 'geral_dashboard') && (
+                  <div style={{ display: activeAdminTab === 'geral_dashboard' ? 'block' : 'none' }}>
+                    <DashboardGeralTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'geral_dashboard'} authorName={user?.user_metadata?.name || ''} onOpenPerson={openCadastro} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('equipe') || activeAdminTab === 'equipe') && (
+                  <div style={{ display: activeAdminTab === 'equipe' ? 'block' : 'none' }}>
+                    <EquipeTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'equipe'} onOpenPerson={openCadastro} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('apuracao') || activeAdminTab === 'apuracao') && (
+                  <div style={{ display: activeAdminTab === 'apuracao' ? 'block' : 'none' }}>
+                    <ApuracaoGeralTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
+                  </div>
+                  )}
+                  {(visitedAdminTabs.has('ferias') || activeAdminTab === 'ferias') && (
+                  <div style={{ display: activeAdminTab === 'ferias' ? 'block' : 'none' }}>
+                    <FeriasTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} isActive={activeAdminTab === 'ferias'} onOpenRecess={(row) => openPersonIn(row, 'acompanhamento', 'interns')} />
+                  </div>
+                  )}
                   {INTERNS_DASHBOARD_ENABLED && DashboardTab && (visitedAdminTabs.has('dashboard') || activeAdminTab === 'dashboard') && (
                   <div style={{ display: activeAdminTab === 'dashboard' ? 'block' : 'none' }}>
                     <DashboardTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} isActive={activeAdminTab === 'dashboard'} />
@@ -8921,12 +8600,12 @@ export default function App() {
                   )}
                   {(visitedAdminTabs.has('estagiarios') || activeAdminTab === 'estagiarios') && (
                   <div style={{ display: activeAdminTab === 'estagiarios' ? 'block' : 'none' }}>
-                    <EstagiariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
+                    <EstagiariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} focus={focusFor('estagiarios')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('acompanhamento') || activeAdminTab === 'acompanhamento') && (
                   <div style={{ display: activeAdminTab === 'acompanhamento' ? 'block' : 'none' }}>
-                    <AcompanhamentoTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
+                    <AcompanhamentoTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} focus={focusFor('acompanhamento')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('ocorrencias') || activeAdminTab === 'ocorrencias') && (
@@ -8939,42 +8618,30 @@ export default function App() {
                     <EncerramentoTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onPrintDocument={handlePrintDocument} />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('documentos') || activeAdminTab === 'documentos') && (
-                  <div style={{ display: activeAdminTab === 'documentos' ? 'block' : 'none' }}>
-                    <DocumentosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onPrintDocument={handlePrintDocument} />
-                  </div>
-                  )}
                   {(visitedAdminTabs.has('admissional') || activeAdminTab === 'admissional') && (
                   <div style={{ display: activeAdminTab === 'admissional' ? 'block' : 'none' }}>
                     <DossieTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('rh') || activeAdminTab === 'rh') && (
-                  <div style={{ display: activeAdminTab === 'rh' ? 'block' : 'none' }}>
-                    <AlertasRhTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} onGenerateMinuta={setViewingMinutaIntern} />
-                  </div>
-                  )}
                   {(visitedAdminTabs.has('contratos') || activeAdminTab === 'contratos') && (
                   <div style={{ display: activeAdminTab === 'contratos' ? 'block' : 'none' }}>
                     <ContratosTab
-                      filterUnit={effectiveFilterUnit}
+                      filterUnit={generalUnit}
                       restrictedUnitIds={restrictedUnitIds}
                       units={visibleUnits}
                       branding={BRANDING}
                       getInternDocumentHtml={getDocumentHtml}
+                      onPrintInternDocument={handlePrintDocument}
+                      onViewMinuta={setViewingMinutaIntern}
+                      isActive={activeAdminTab === 'contratos'}
                       showProfessionals={!!BRANDING.showProfessionalsModule}
                       showEmployees={!!BRANDING.showEmployeesModule}
                     />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('aniversariantes') || activeAdminTab === 'aniversariantes') && (
-                  <div style={{ display: activeAdminTab === 'aniversariantes' ? 'block' : 'none' }}>
-                    <AniversariantesTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
-                  </div>
-                  )}
                   {(WORKSPACES[adminWorkspace]?.showFinanceModule ?? BRANDING.showFinanceModule ?? true) && (visitedAdminTabs.has('financeiro') || activeAdminTab === 'financeiro') && (
                     <div style={{ display: activeAdminTab === 'financeiro' ? 'block' : 'none' }}>
-                      <FinanceiroTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
+                      <FinanceiroTab filterUnit={generalUnit} restrictedUnitIds={restrictedUnitIds} />
                     </div>
                   )}
                   {(WORKSPACES[adminWorkspace]?.showTalentBankModule ?? BRANDING.showTalentBankModule) && (visitedAdminTabs.has('banco_talentos') || activeAdminTab === 'banco_talentos') && (
@@ -8994,22 +8661,12 @@ export default function App() {
                   )}
                   {(visitedAdminTabs.has('pj_profissionais') || activeAdminTab === 'pj_profissionais') && (
                   <div style={{ display: activeAdminTab === 'pj_profissionais' ? 'block' : 'none' }}>
-                    <ProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
+                    <ProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} focus={focusFor('pj_profissionais')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('pj_presenca') || activeAdminTab === 'pj_presenca') && (
                   <div style={{ display: activeAdminTab === 'pj_presenca' ? 'block' : 'none' }}>
                     <PresencaProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('pj_producao') || activeAdminTab === 'pj_producao') && (
-                  <div style={{ display: activeAdminTab === 'pj_producao' ? 'block' : 'none' }}>
-                    <ProducaoProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('pj_documentos') || activeAdminTab === 'pj_documentos') && (
-                  <div style={{ display: activeAdminTab === 'pj_documentos' ? 'block' : 'none' }}>
-                    <DocumentosProfissionaisTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={units} branding={BRANDING} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_dashboard') || activeAdminTab === 'clt_dashboard') && (
@@ -9019,7 +8676,7 @@ export default function App() {
                   )}
                   {(visitedAdminTabs.has('clt_funcionarios') || activeAdminTab === 'clt_funcionarios') && (
                   <div style={{ display: activeAdminTab === 'clt_funcionarios' ? 'block' : 'none' }}>
-                    <FuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
+                    <FuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} focus={focusFor('clt_funcionarios')} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_dossie') || activeAdminTab === 'clt_dossie') && (
@@ -9027,24 +8684,9 @@ export default function App() {
                     <DossieFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
                   </div>
                   )}
-                  {(visitedAdminTabs.has('clt_documentos') || activeAdminTab === 'clt_documentos') && (
-                  <div style={{ display: activeAdminTab === 'clt_documentos' ? 'block' : 'none' }}>
-                    <DocumentosFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
                   {(visitedAdminTabs.has('clt_ponto') || activeAdminTab === 'clt_ponto') && (
                   <div style={{ display: activeAdminTab === 'clt_ponto' ? 'block' : 'none' }}>
                     <PontoFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_apuracao') || activeAdminTab === 'clt_apuracao') && (
-                  <div style={{ display: activeAdminTab === 'clt_apuracao' ? 'block' : 'none' }}>
-                    <ApuracaoFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_ferias') || activeAdminTab === 'clt_ferias') && (
-                  <div style={{ display: activeAdminTab === 'clt_ferias' ? 'block' : 'none' }}>
-                    <FeriasTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('clt_saude') || activeAdminTab === 'clt_saude') && (
@@ -9060,11 +8702,6 @@ export default function App() {
                   {(visitedAdminTabs.has('clt_encerramento') || activeAdminTab === 'clt_encerramento') && (
                   <div style={{ display: activeAdminTab === 'clt_encerramento' ? 'block' : 'none' }}>
                     <EncerramentoFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} units={visibleUnits} />
-                  </div>
-                  )}
-                  {(visitedAdminTabs.has('clt_alertas') || activeAdminTab === 'clt_alertas') && (
-                  <div style={{ display: activeAdminTab === 'clt_alertas' ? 'block' : 'none' }}>
-                    <AlertasFuncionariosTab filterUnit={effectiveFilterUnit} restrictedUnitIds={restrictedUnitIds} />
                   </div>
                   )}
                   {(visitedAdminTabs.has('freelance_freelancers') || activeAdminTab === 'freelance_freelancers') && (
@@ -9244,12 +8881,6 @@ export default function App() {
           onSelectAction={handleOmnibarAction}
         />
       )}
-
-      <NfseUploadModal
-        isOpen={showGlobalNfseModal}
-        onClose={() => setShowGlobalNfseModal(false)}
-        branding={BRANDING}
-      />
 
       <PublicPayrollUploadModal
         isOpen={showPublicPayrollModal}

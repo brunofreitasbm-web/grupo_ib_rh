@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
+import useFocusPerson from '../../hooks/useFocusPerson';
 import { Users, Plus, Pencil, Trash2, Save, X, Loader2, ShieldCheck, Upload, UserPlus, Trash, ScanFace, Camera, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
+import { checkBeforeValidation } from '../../utils/admissionDocs';
 import { supabase } from '../../supabase';
 import { createDebounced } from '../../utils/debounce';
 import {
@@ -38,7 +40,7 @@ const emptyForm = {
   status: 'ativo', notes: '',
 };
 
-export default function FuncionariosTab({ filterUnit, restrictedUnitIds = [], units = [] }) {
+export default function FuncionariosTab({ filterUnit, restrictedUnitIds = [], units = [], focus }) {
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showManage, setShowManage] = useState(false);
@@ -280,6 +282,7 @@ export default function FuncionariosTab({ filterUnit, restrictedUnitIds = [], un
     fetchDependents(e.id);
     setShowManage(true);
   };
+  useFocusPerson(focus, employees, openEdit);
 
   const applySchedulePreset = (presetKey) => {
     const preset = SCHEDULE_PRESETS.find((p) => p.key === presetKey);
@@ -412,8 +415,10 @@ export default function FuncionariosTab({ filterUnit, restrictedUnitIds = [], un
   };
 
   const handleValidateRegistration = async (emp) => {
-    if (!window.confirm(`Validar o cadastro de "${emp.name}"? Complete cargo, salário, jornada e data de admissão antes ou depois de validar.`)) return;
     try {
+      const check = await checkBeforeValidation('clt', emp);
+      if (check.error) { toast.error(check.error, { duration: 12000 }); return; }
+      if (!window.confirm(`Validar o cadastro de "${emp.name}"? Complete cargo, salário, jornada e data de admissão antes ou depois de validar.${check.warning}`)) return;
       const { error } = await supabase.from('employees').update({ registration_status: 'validated' }).eq('id', emp.id);
       if (error) throw error;
       toast.success('Cadastro validado com sucesso.');

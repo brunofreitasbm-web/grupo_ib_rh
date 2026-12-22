@@ -30,21 +30,31 @@ export async function fetchCltMonthData(monthKey, restrictedUnitIds = []) {
   const [year, month] = monthKey.split('-').map(Number);
   const first = `${monthKey}-01`;
   const last = `${monthKey}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  return fetchCltPeriodData(first, last, restrictedUnitIds);
+}
 
-  const [{ data: empData }, recData, adjData, { data: holData }, { data: occData }] = await Promise.all([
-    supabase.from('employees').select(`${EMPLOYEE_LIST_FIELDS}, bank_name, bank_agency, bank_account, pix_key`),
+// Uma consulta que falhou não pode virar lista vazia: sem batidas ou sem
+// atestados, a apuração mostraria faltas que não existem.
+function dataOrThrow({ data, error }) {
+  if (error) throw error;
+  return data || [];
+}
+
+export async function fetchCltPeriodData(first, last, restrictedUnitIds = []) {
+  const [empData, recData, adjData, holData, occData] = await Promise.all([
+    supabase.from('employees').select(`${EMPLOYEE_LIST_FIELDS}, bank_name, bank_agency, bank_account, pix_key`).then(dataOrThrow),
     fetchPaged('employee_time_records', EMPLOYEE_TIME_RECORD_SELECT_FIELDS, 'work_date', first, last),
     fetchPaged('employee_time_adjustments', '*', 'work_date', first, last),
-    supabase.from('holidays').select('*'),
-    supabase.from('employee_occurrences').select('*').lte('start_date', last).limit(2000),
+    supabase.from('holidays').select('*').then(dataOrThrow),
+    supabase.from('employee_occurrences').select('*').lte('start_date', last).limit(2000).then(dataOrThrow),
   ]);
 
   return {
-    employees: (empData || []).map(mapEmployeeFromDb).filter((e) => !restrictedUnitIds.includes(e.unitId)),
+    employees: empData.map(mapEmployeeFromDb).filter((e) => !restrictedUnitIds.includes(e.unitId)),
     records: recData.map(mapTimeRecordFromDb),
     adjustments: adjData.map(mapTimeAdjustmentFromDb),
-    holidays: (holData || []).map(mapHolidayFromDb),
-    occurrences: (occData || []).map(mapOccurrenceFromDb),
+    holidays: holData.map(mapHolidayFromDb),
+    occurrences: occData.map(mapOccurrenceFromDb),
   };
 }
 
@@ -71,6 +81,7 @@ export function buildCltRows({ employees, records, adjustments, holidays, occurr
         extra50Minutes: totals.extra50, extra100Minutes: totals.extra100,
         nightReduced: minutesToHHMM(totals.nightReduced), nightReducedMinutes: totals.nightReduced,
         dsrLostDays: totals.dsrLostDays,
+        pendingExitDays: totals.pendingExitDays,
       };
     });
 }

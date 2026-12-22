@@ -149,9 +149,9 @@ export default function DashboardFuncionariosTab({ filterUnit, restrictedUnitIds
       .sort((a, b) => a.day - b.day);
   }, [activeEmployees]);
 
-  const topAlerts = useMemo(() => {
+  const sortedAlerts = useMemo(() => {
     const order = { critico: 0, atencao: 1, info: 2 };
-    return [...alerts].sort((a, b) => order[a.level] - order[b.level]).slice(0, 8);
+    return [...alerts].sort((a, b) => order[a.level] - order[b.level]);
   }, [alerts]);
 
   if (loading) {
@@ -283,13 +283,13 @@ export default function DashboardFuncionariosTab({ filterUnit, restrictedUnitIds
             <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider flex items-center gap-2 border-b pb-3">
               🔔 Alertas & Pendências ({alerts.length})
             </h3>
-            {topAlerts.length === 0 ? (
+            {sortedAlerts.length === 0 ? (
               <div className="text-center py-6 text-xs text-gray-400 italic bg-slate-50/50 rounded-xl border border-dashed border-slate-200">
                 Nenhum alerta pendente no momento.
               </div>
             ) : (
-              <div className="space-y-2">
-                {topAlerts.map((a, i) => {
+              <div className="space-y-2 max-h-96 overflow-y-auto">
+                {sortedAlerts.map((a, i) => {
                   const meta = LEVEL_META[a.level] || LEVEL_META.info;
                   const Icon = a.kind === 'aniversariante' ? Cake : meta.icon;
                   return (
@@ -299,11 +299,6 @@ export default function DashboardFuncionariosTab({ filterUnit, restrictedUnitIds
                     </div>
                   );
                 })}
-                {alerts.length > topAlerts.length && (
-                  <p className="text-[10px] text-slate-400 text-center pt-1">
-                    +{alerts.length - topAlerts.length} outro(s) alerta(s) — veja em "Alertas & Pendências".
-                  </p>
-                )}
               </div>
             )}
           </div>
@@ -359,7 +354,7 @@ export default function DashboardFuncionariosTab({ filterUnit, restrictedUnitIds
                   <div>
                     <h4 className="text-xs font-bold text-rose-950">Atenção Imediata</h4>
                     <p className="text-[10px] text-rose-800/90 leading-normal mt-0.5">
-                      Existem <strong>{criticalCount} alerta(s) crítico(s)</strong> (experiência vencendo, ASO ou férias vencidas). Revise a aba "Alertas & Pendências".
+                      Existem <strong>{criticalCount} alerta(s) crítico(s)</strong> (experiência vencendo, ASO ou férias vencidas). Veja a lista nesta tela.
                     </p>
                   </div>
                 </div>

@@ -2,8 +2,11 @@ import React, { useState } from 'react';
 import { ArrowLeft, CheckCircle2, Loader2, ShieldCheck, Upload, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../supabase';
+import { PROFESSIONAL_ADMISSION_DOCS } from '../utils/admissionDocs';
+import { useRegistrationDocs } from '../hooks/useRegistrationDocs';
+import RegistrationDocsRetry from './RegistrationDocsRetry';
 import { validateCPF, validateCNPJ } from '../utils/helpers';
-import { fileToBase64, professionalRpcErrorMessage } from '../utils/mappings';
+import { professionalRpcErrorMessage } from '../utils/mappings';
 import { ProfessionSelect } from './CourseFields';
 import { getProfessionCouncil, normalizeProfessionValue } from '../config/professions';
 
@@ -19,14 +22,6 @@ import { getProfessionCouncil, normalizeProfessionValue } from '../config/profes
 // attach_professional_self_registration_document(), sequencialmente, com
 // progresso e erro visíveis (ao contrário do autocadastro de estagiário, que
 // falha silenciosamente sob RLS pós-RPC).
-
-const DOC_TYPES = [
-  { key: 'cartao_cnpj', label: 'Cartão CNPJ' },
-  { key: 'contrato_social', label: 'Contrato Social (ou Requerimento de Empresário)' },
-  { key: 'carteira_conselho', label: 'Carteira do Conselho Profissional' },
-  { key: 'comprovante_endereco', label: 'Comprovante de Endereço' },
-  { key: 'doc_identidade_representante', label: 'Documento de Identidade do Representante Legal' },
-];
 
 const emptyForm = {
   unitId: '',
@@ -52,6 +47,9 @@ export default function ProfessionalSelfRegistration({ units = [], branding, onC
   const [progressLabel, setProgressLabel] = useState('');
   const [success, setSuccess] = useState(false);
   const [errors, setErrors] = useState({});
+  const registrationDocs = useRegistrationDocs({
+    rpc: 'attach_professional_self_registration_document', idParam: 'p_professional_id', errorMessage: professionalRpcErrorMessage, onProgress: setProgressLabel,
+  });
 
   const set = (field) => (e) => {
     const value = e?.target ? e.target.value : e;
@@ -87,13 +85,20 @@ export default function ProfessionalSelfRegistration({ units = [], branding, onC
     if (!form.repName.trim()) e.repName = 'Informe o nome do representante legal.';
     if (!validateCPF(form.repCpf)) e.repCpf = 'CPF do representante legal inválido.';
     if (!form.repRg.trim()) e.repRg = 'Informe o RG do representante legal.';
-    DOC_TYPES.forEach((d) => {
+    PROFESSIONAL_ADMISSION_DOCS.forEach((d) => {
       if (!files[d.key]) e[`doc_${d.key}`] = `Anexe: ${d.label}.`;
     });
     if (!autonomyAccepted) e.autonomy = 'É necessário aceitar a Declaração de Autonomia.';
     if (!lgpdAccepted) e.lgpd = 'É necessário aceitar o consentimento de tratamento de dados (LGPD).';
     setErrors(e);
     return Object.keys(e).length === 0;
+  };
+
+  const handleRetryDocs = async () => {
+    setSubmitting(true);
+    if (await registrationDocs.send(registrationDocs.pending, files)) setSuccess(true);
+    setSubmitting(false);
+    setProgressLabel('');
   };
 
   const handleSubmit = async (e) => {
@@ -157,27 +162,10 @@ export default function ProfessionalSelfRegistration({ units = [], branding, onC
       const professionalId = data?.professional_id;
       const uploadToken = data?.upload_token;
 
-      if (professionalId && uploadToken) {
-        const docEntries = DOC_TYPES.filter((d) => files[d.key]);
-        for (let i = 0; i < docEntries.length; i++) {
-          const d = docEntries[i];
-          const file = files[d.key];
-          setProgressLabel(`Enviando anexo ${i + 1}/${docEntries.length}: ${d.label}...`);
-          const base64 = await fileToBase64(file);
-          const { error: attachError } = await supabase.rpc('attach_professional_self_registration_document', {
-            p_professional_id: professionalId,
-            p_token: uploadToken,
-            p_doc_key: d.key,
-            p_content: base64,
-            p_meta: { name: file.name, size: (file.size / 1024).toFixed(1) + ' KB', type: d.key, uploadedAt: new Date().toISOString() },
-          });
-          if (attachError) {
-            throw new Error(`Falha ao enviar "${d.label}": ${professionalRpcErrorMessage(attachError)}`);
-          }
-        }
-      }
+      if (!professionalId) throw new Error('Não foi possível concluir o cadastro. Tente de novo.');
 
-      setSuccess(true);
+      const docs = PROFESSIONAL_ADMISSION_DOCS.filter((d) => files[d.key]).map(({ key, label }) => ({ key, label }));
+      if (await registrationDocs.send({ id: professionalId, token: uploadToken, docs }, files)) setSuccess(true);
     } catch (err) {
       console.error('Erro no autocadastro de prestador PJ:', err);
       toast.error(professionalRpcErrorMessage(err));
@@ -189,6 +177,10 @@ export default function ProfessionalSelfRegistration({ units = [], branding, onC
 
   const inputClass = (hasError) =>
     `w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500 ${hasError ? 'border-red-400 bg-red-50' : 'border-gray-300'}`;
+
+  if (registrationDocs.pending) {
+    return <RegistrationDocsRetry docs={registrationDocs.pending.docs} files={files} onFile={setFile} onRetry={handleRetryDocs} submitting={submitting} progressLabel={progressLabel} />;
+  }
 
   if (success) {
     return (
@@ -416,7 +408,7 @@ export default function ProfessionalSelfRegistration({ units = [], branding, onC
           <section>
             <h2 className="text-sm font-bold text-teal-800 border-b border-teal-100 pb-2 mb-3">Documentos Obrigatórios</h2>
             <div className="space-y-2">
-              {DOC_TYPES.map((d) => (
+              {PROFESSIONAL_ADMISSION_DOCS.map((d) => (
                 <div key={d.key} className={`flex items-center justify-between gap-3 p-3 border rounded-lg ${errors[`doc_${d.key}`] ? 'border-red-300 bg-red-50' : 'border-gray-200'}`}>
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText size={16} className="text-gray-400 flex-shrink-0" />

@@ -4,7 +4,17 @@ import { supabase } from '../supabase';
 import { mapProfessionalFromDb, PROFESSIONAL_SELECT_FIELDS, fileToBase64, getFriendlyDbErrorMessage } from '../utils/mappings';
 import { toast } from 'sonner';
 
-export default function NfseUploadModal({ isOpen, onClose, branding, initialUnitId = '', initialProfessionalId = '' }) {
+const KIOSK_ERRORS = {
+  prestador_inativo: 'Seu cadastro não está ativo ou validado. Procure o RH.',
+  competencia_invalida: 'Selecione um mês de competência válido.',
+  valor_invalido: 'Informe o valor total da NFSe (maior que zero).',
+  arquivo_invalido: 'O PDF está vazio ou passa do limite de 5MB.',
+};
+
+// Dois usos: RH lançando uma nota que recebeu por fora (gravação direta, com a
+// permissão de supervisor) e o prestador no tablet (viaKiosk, pela função
+// submit_pj_invoice_kiosk, porque o tablet não pode gravar na tabela).
+export default function NfseUploadModal({ isOpen, onClose, branding, initialUnitId = '', initialProfessionalId = '', initialCompetencia = '', viaKiosk = false }) {
   const [professionals, setProfessionals] = useState([]);
   const [loadingProfs, setLoadingProfs] = useState(true);
 
@@ -52,9 +62,10 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
     };
 
     fetchProfessionals();
+    if (initialCompetencia) setCompetencia(initialCompetencia);
     setError('');
     setSuccessData(null);
-  }, [isOpen, initialUnitId, initialProfessionalId]);
+  }, [isOpen, initialUnitId, initialProfessionalId, initialCompetencia]);
 
   if (!isOpen) return null;
 
@@ -99,7 +110,7 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
     setError('');
 
     if (!selectedId) {
-      setError('Selecione seu nome na lista de prestadores.');
+      setError(viaKiosk ? 'Selecione seu nome na lista.' : 'Selecione o prestador.');
       return;
     }
 
@@ -135,18 +146,33 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
         unitId: selectedProfessional?.unitId || initialUnitId || null,
         uploadedAt: new Date().toISOString(),
         status: 'pendente', // 'pendente' | 'aprovado' | 'rejeitado'
+        origem: 'rh',
       };
 
-      const { error: dbError } = await supabase
-        .from('professional_documents')
-        .upsert({
-          professional_id: selectedId,
-          doc_key: docKey,
-          content: base64,
-          meta,
+      if (viaKiosk) {
+        const { data, error: rpcError } = await supabase.rpc('submit_pj_invoice_kiosk', {
+          p_professional_id: selectedId,
+          p_competencia: competencia,
+          p_numero_nf: numeroNf.trim() || null,
+          p_valor: valorNum,
+          p_pdf_content: base64,
+          p_file_name: file.name,
+          p_file_size: meta.size,
         });
-
-      if (dbError) throw dbError;
+        if (rpcError?.code === 'PGRST202') throw new Error('O envio pelo tablet ainda não está disponível. Use o link enviado pelo RH.');
+        if (rpcError) throw rpcError;
+        if (!data?.ok) throw new Error(KIOSK_ERRORS[data?.error] || 'Não foi possível enviar a nota. Procure o RH.');
+      } else {
+        const { error: dbError } = await supabase
+          .from('professional_documents')
+          .upsert({
+            professional_id: selectedId,
+            doc_key: docKey,
+            content: base64,
+            meta,
+          });
+        if (dbError) throw dbError;
+      }
 
       const protocol = `NFSE-${Date.now().toString().slice(-6)}`;
       setSuccessData({
@@ -156,7 +182,7 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
         valorFormatted: valorNum.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),
         uploadedAt: new Date().toLocaleDateString('pt-BR') + ' às ' + new Date().toLocaleTimeString('pt-BR'),
       });
-      toast.success('NFSe enviada com sucesso para validação do financeiro!');
+      toast.success(viaKiosk ? 'NFSe enviada para conferência do RH.' : 'NFSe lançada. Agora ela pode ser aprovada na Apuração.');
     } catch (err) {
       console.error('Erro ao enviar NFSe:', err);
       setError(getFriendlyDbErrorMessage(err));
@@ -183,7 +209,7 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
           <div className="flex items-center gap-2.5">
             <FileText className="w-6 h-6 text-teal-200" />
             <div>
-              <h2 className="text-lg font-bold">Enviar NFSe (Prestador PJ)</h2>
+              <h2 className="text-lg font-bold">{viaKiosk ? 'Enviar NFSe (Prestador PJ)' : 'Lançar nota recebida (PJ)'}</h2>
               <p className="text-xs text-teal-100">Comprovação de serviços prestados para pagamento</p>
             </div>
           </div>
@@ -202,8 +228,8 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
             <div className="py-6 text-center space-y-4 animate-fade-in">
               <CheckCircle2 className="w-16 h-16 text-emerald-500 mx-auto" />
               <div>
-                <h3 className="text-xl font-bold text-gray-800">NFSe Enviada com Sucesso!</h3>
-                <p className="text-xs text-gray-500 mt-1">Sua nota fiscal foi recebida e está pendente de validação pelo financeiro.</p>
+                <h3 className="text-xl font-bold text-gray-800">{viaKiosk ? 'NFSe enviada!' : 'NFSe lançada!'}</h3>
+                <p className="text-xs text-gray-500 mt-1">{viaKiosk ? 'Sua nota foi recebida e está aguardando a conferência do RH.' : 'A nota está aguardando aprovação na Apuração Mensal.'}</p>
               </div>
 
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-left text-xs space-y-2 text-slate-700">
@@ -235,7 +261,7 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
                   onClick={handleReset}
                   className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs transition-colors"
                 >
-                  Enviar Outra NFSe
+                  {viaKiosk ? 'Enviar outra' : 'Lançar outra'}
                 </button>
                 <button
                   type="button"
@@ -251,7 +277,7 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
               {/* Prestador */}
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1 flex items-center gap-1.5">
-                  <User size={14} className="text-teal-600" /> Selecione seu Nome (Prestador PJ) *
+                  <User size={14} className="text-teal-600" /> {viaKiosk ? 'Selecione seu nome *' : 'Prestador PJ *'}
                 </label>
                 {loadingProfs ? (
                   <div className="flex items-center gap-2 p-2.5 border border-gray-200 rounded-lg text-xs text-gray-400 bg-gray-50">
@@ -264,7 +290,7 @@ export default function NfseUploadModal({ isOpen, onClose, branding, initialUnit
                     className="w-full p-2.5 border border-gray-300 rounded-lg bg-white text-xs focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
                     required
                   >
-                    <option value="">Selecione seu nome na lista...</option>
+                    <option value="">{viaKiosk ? 'Selecione seu nome na lista...' : 'Selecione o prestador...'}</option>
                     {professionals.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} {p.cnpj ? `(CNPJ: ${p.cnpj})` : p.cpf ? `(CPF: ${p.cpf})` : ''}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  FileSignature, FileStack, Upload, Download, ShieldCheck, ExternalLink, Loader2, AlertTriangle, CheckCircle2, Search, Lock,
+  FileSignature, FileStack, Upload, Download, ShieldCheck, ExternalLink, Loader2, AlertTriangle, CheckCircle2, Search, Lock, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../../supabase';
@@ -10,7 +10,7 @@ import {
 } from '../../utils/mappings';
 import { BRANDING } from '../../config/branding';
 import {
-  CONTRACT_PACKAGE_TYPES, PACKAGE_DOC_KEY, INTERN_PACKAGE_DOC_KEY, PACKAGE_STATUS, PENDING_DOCUMENTS,
+  CONTRACT_PACKAGE_TYPES, PACKAGE_DOC_KEY, INTERN_PACKAGE_DOC_KEY, PACKAGE_STATUS,
 } from '../../config/contractPackages';
 import {
   planPackage, selectedDocs, getMissingPackageFields, getPackageWarnings, signatoriesFor, computeSnapshotHash,
@@ -20,12 +20,19 @@ import {
 import { generatePackagePdf } from '../../utils/contractPackageBuilder';
 import { getEmployeeDocumentHtml } from '../../utils/cltDocuments';
 import { getProfessionalContractHtml } from '../../utils/professionalContract';
+import { INTERNAL_RULES, RULES_DOC_KEY, getInternalRulesHtml } from '../../config/internalRules';
+import { useBackLayers } from '../../hooks/useBackHandler';
+import DocumentosTab from './DocumentosTab';
+import DocumentosFuncionariosTab from './DocumentosFuncionariosTab';
+import DocumentosProfissionaisTab from './DocumentosProfissionaisTab';
 
 // Menu "Contratos": um pacote de contratação por pessoa (Estágio, PJ, CLT),
 // gerado como UM PDF com capa/índice, rodapé contínuo e uma única página de
 // assinatura. O PDF (gerado e, depois, o assinado) fica no mesmo registro do
 // dossiê da pessoa — doc_key 'pacote-contratacao' — então existe sempre um
 // arquivo só por pessoa.
+
+const isInactive = (type, p) => (type === 'clt' ? p.status === 'desligado' : p.active === false);
 
 const TAB_ORDER = ['estagio', 'pj', 'clt'];
 
@@ -34,7 +41,7 @@ const SOURCES = {
     load: async () => {
       const { data, error } = await supabase.from('interns').select(`${INTERN_SELECT_FIELDS}, documents`).order('name');
       if (error) throw error;
-      const people = (data || []).map(mapInternFromDb).filter((i) => i.active !== false);
+      const people = (data || []).map(mapInternFromDb);
       const metas = Object.fromEntries(people.map((i) => [i.id, i.documents?.[INTERN_PACKAGE_DOC_KEY] || null]));
       return { people, metas };
     },
@@ -61,7 +68,7 @@ const SOURCES = {
       ]);
       if (error) throw error;
       if (dErr) throw dErr;
-      const people = (data || []).map(mapProfessionalFromDb).filter((p) => p.active !== false);
+      const people = (data || []).map(mapProfessionalFromDb);
       return { people, metas: Object.fromEntries((docs || []).map((d) => [d.professional_id, d.meta])) };
     },
     save: async (person, content, meta) => {
@@ -82,7 +89,7 @@ const SOURCES = {
       ]);
       if (error) throw error;
       if (dErr) throw dErr;
-      const people = (data || []).map(mapEmployeeFromDb).filter((e) => e.status !== 'desligado');
+      const people = (data || []).map(mapEmployeeFromDb);
       return { people, metas: Object.fromEntries((docs || []).map((d) => [d.employee_id, d.meta])) };
     },
     save: async (person, content, meta) => {
@@ -116,7 +123,7 @@ const safeName = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f
 
 export default function ContratosTab({
   filterUnit = 'all', restrictedUnitIds = [], units = [], branding = BRANDING, getInternDocumentHtml,
-  showProfessionals = true, showEmployees = true,
+  onPrintInternDocument, onViewMinuta, isActive = true, showProfessionals = true, showEmployees = true,
 }) {
   const tabs = TAB_ORDER.filter((t) => (t !== 'pj' || showProfessionals) && (t !== 'clt' || showEmployees));
   const [tab, setTab] = useState(tabs[0]);
@@ -130,8 +137,12 @@ export default function ContratosTab({
   const [options, setOptions] = useState({});
   const [itemsText, setItemsText] = useState('');
   const [dependents, setDependents] = useState([]);
+  const [showInactive, setShowInactive] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useBackLayers([{ active: showRules, back: () => setShowRules(false) }]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -147,7 +158,13 @@ export default function ContratosTab({
     }
   }, [tab, restrictedUnitIds]);
 
-  useEffect(() => { setSelectedId(''); load(); }, [load]);
+  // Recarrega ao voltar para a tela: o cadastro pode ter mudado em outra aba.
+  useEffect(() => { if (isActive) load(); }, [load, isActive]);
+
+  const changeTab = (next) => {
+    if (next === tab) return;
+    setTab(next); setSelectedId(''); setPeople([]); setMetas({});
+  };
 
   // Foto dos dados: recalcula o hash de quem já tem pacote gerado para
   // sinalizar "Desatualizado" quando o cadastro mudou depois da geração.
@@ -168,9 +185,9 @@ export default function ContratosTab({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return people
-      .filter((p) => filterUnit === 'all' || p.unitId === filterUnit)
+      .filter((p) => (showInactive || !isInactive(tab, p)) && (filterUnit === 'all' || p.unitId === filterUnit))
       .filter((p) => !q || String(p.name || '').toLowerCase().includes(q) || String(p.cpf || '').includes(q));
-  }, [people, filterUnit, search]);
+  }, [people, filterUnit, search, showInactive, tab]);
 
   const person = people.find((p) => p.id === selectedId) || null;
   const unit = units.find((u) => u.id === person?.unitId) || null;
@@ -195,6 +212,7 @@ export default function ContratosTab({
   const consentDocs = plan.filter((d) => d.consent);
 
   const docHtml = useCallback((key) => {
+    if (key === RULES_DOC_KEY) return getInternalRulesHtml(tab);
     if (tab === 'estagio') return getInternDocumentHtml ? getInternDocumentHtml(key, person) : '';
     if (tab === 'pj') return getProfessionalContractHtml(person, unit, branding);
     return getEmployeeDocumentHtml(key, {
@@ -300,6 +318,9 @@ export default function ContratosTab({
     }
   };
 
+  const unitName = (id) => units.find((u) => u.id === id)?.name || '';
+  const rules = INTERNAL_RULES[tab];
+  const inactive = !!person && isInactive(tab, person);
   const statusOf = (p) => resolvePackageStatus(metas[p.id], hashes[p.id]);
   const personStatus = person ? statusOf(person) : 'sem_pacote';
   const signedButChanged = meta?.status === 'assinado' && hashes[person?.id] && meta.snapshotHash && hashes[person.id] !== meta.snapshotHash;
@@ -308,13 +329,13 @@ export default function ContratosTab({
     <div className="bg-white rounded-xl shadow-md overflow-hidden">
       <div className="p-4 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-gray-700 flex items-center gap-2">
-          <FileSignature size={20} className="text-indigo-600" /> Contratos
+          <FileSignature size={20} className="text-indigo-600" /> Contratos &amp; Termos
         </h2>
         <div className="flex gap-1 bg-white border border-slate-200 rounded-lg p-1">
           {tabs.map((t) => (
             <button
               key={t}
-              onClick={() => setTab(t)}
+              onClick={() => changeTab(t)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md ${tab === t ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
             >
               {CONTRACT_PACKAGE_TYPES[t].label}
@@ -335,6 +356,9 @@ export default function ContratosTab({
               className="w-full pl-7 pr-2 py-1.5 text-xs border border-slate-200 rounded-lg"
             />
           </div>
+          <label className="flex items-center gap-2 px-3 py-2 text-xs text-slate-600 border-b border-slate-200">
+            <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} /> Mostrar inativos e desligados
+          </label>
           {loading ? (
             <div className="flex justify-center py-10"><Loader2 className="animate-spin text-indigo-600" size={22} /></div>
           ) : filtered.length === 0 ? (
@@ -355,8 +379,8 @@ export default function ContratosTab({
                         <span className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full ${st.className}`}>{st.label}</span>
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <span className="text-[10px] text-slate-500 truncate">{subtitleFor(tab, p) || '—'}</span>
-                        {pend > 0 && <span className="shrink-0 text-[10px] text-amber-700">{pend} pendência(s)</span>}
+                        <span className="text-[10px] text-slate-500 truncate">{[unitName(p.unitId), isInactive(tab, p) ? 'Inativo' : '', subtitleFor(tab, p)].filter(Boolean).join(' • ') || '—'}</span>
+                        {pend > 0 && !isInactive(tab, p) && <span className="shrink-0 text-[10px] text-amber-700">{pend} pendência(s)</span>}
                       </div>
                     </button>
                   </li>
@@ -453,9 +477,12 @@ export default function ContratosTab({
                       Vale-transporte: {person.vtOpted ? 'opta pelo benefício' : 'não opta (a renúncia também é assinada)'} — conforme o cadastro.
                     </li>
                   )}
-                  {(PENDING_DOCUMENTS[tab] || []).map((label) => (
-                    <li key={label} className="px-3 py-2 text-[11px] text-slate-400 italic">{label} — pendente de definição</li>
-                  ))}
+                  {!rules.aprovado && (
+                    <li className="px-3 py-2 text-xs text-amber-800 bg-amber-50 flex flex-wrap items-center justify-between gap-2">
+                      <span>{rules.titulo}: rascunho, ainda fora do PDF</span>
+                      <button type="button" onClick={() => setShowRules(true)} className="font-semibold underline">Ler rascunho</button>
+                    </li>
+                  )}
                 </ul>
               </div>
 
@@ -477,7 +504,7 @@ export default function ContratosTab({
                 )}
                 <button
                   onClick={handleGenerate}
-                  disabled={busy || missing.length > 0}
+                  disabled={busy || inactive || missing.length > 0}
                   className="px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg flex items-center gap-1.5 disabled:opacity-40"
                 >
                   {busy ? <Loader2 size={13} className="animate-spin" /> : <FileStack size={13} />} {meta?.status ? 'Gerar novamente' : 'Gerar PDF único'}
@@ -497,6 +524,34 @@ export default function ContratosTab({
           )}
         </div>
       </div>
+
+      {person && (
+        <section className="px-4 pb-4" aria-label="Outros documentos">
+          <h3 className="text-sm font-bold text-slate-800 mb-1">Outros documentos</h3>
+          <p className="text-xs text-slate-500 mb-3">Itens avulsos de {person.name}, fora do PDF de assinatura única.</p>
+          {tab === 'estagio' && <DocumentosTab key={person.id} intern={person} onPrintDocument={onPrintInternDocument} onViewMinuta={onViewMinuta} />}
+          {tab === 'pj' && <DocumentosProfissionaisTab key={person.id} professional={person} unit={unit} branding={branding} onChanged={load} />}
+          {tab === 'clt' && <DocumentosFuncionariosTab key={person.id} employee={person} unit={unit} dependents={dependents} />}
+        </section>
+      )}
+
+      {showRules && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-label={rules.titulo}>
+          <div className="bg-white rounded-2xl shadow-2xl p-5 w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-800">{rules.titulo}</h3>
+              <button onClick={() => setShowRules(false)} aria-label="Fechar" className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full"><X size={18} /></button>
+            </div>
+            <p className="my-3 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">Rascunho versão {rules.versao}. Só entra no PDF de assinatura depois da aprovação do RH e do jurídico.</p>
+            {rules.secoes.map((s, i) => (
+              <div key={s.titulo} className="mb-4">
+                <h4 className="text-sm font-bold text-slate-800 mb-1">{i + 1}. {s.titulo}</h4>
+                <ul className="list-disc pl-5 space-y-1 text-sm text-slate-700">{s.itens.map((item) => <li key={item}>{item}</li>)}</ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

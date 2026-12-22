@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useBackLayers } from '../../hooks/useBackHandler';
+import useFocusPerson from '../../hooks/useFocusPerson';
 import { Users, Plus, Pencil, Trash2, Save, X, Building2, Upload, Camera, RefreshCw, CheckCircle2, AlertCircle, ScanFace } from 'lucide-react';
+import { checkBeforeValidation } from '../../utils/admissionDocs';
 import { supabase } from '../../supabase';
 import useInternPhotos from '../../hooks/useInternPhotos';
 import { fetchInternBiometry, fetchInternBiometryIds, invalidateInternPhoto } from '../../utils/internBiometry';
@@ -17,7 +19,7 @@ import { useStaffDiscOverlay } from '../../hooks/useStaffDisc';
 import { useCandidateDiscByEmail } from '../../hooks/useCandidateDiscByEmail';
 import StaffDiscCell from '../talent/StaffDiscCell';
 
-export default function EstagiariosTab({ filterUnit, restrictedUnitIds = [] }) {
+export default function EstagiariosTab({ filterUnit, restrictedUnitIds = [], focus }) {
   const [interns, setInterns] = useState([]);
   const [units, setUnits] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -322,7 +324,7 @@ export default function EstagiariosTab({ filterUnit, restrictedUnitIds = [] }) {
       internshipType: intern.internshipType || '',
       shift: intern.shift || 'Manhã',
       dailyHours: intern.dailyHours || 6,
-      unitId: filterUnit !== 'all' ? filterUnit : (intern.unitId || units[0]?.id || ''),
+      unitId: intern.unitId || (filterUnit !== 'all' ? filterUnit : units[0]?.id) || '',
       active: intern.active !== false,
       startDate: intern.startDate || '',
       endDate: intern.endDate || '',
@@ -346,6 +348,8 @@ export default function EstagiariosTab({ filterUnit, restrictedUnitIds = [] }) {
     });
     setShowManage(true);
   };
+
+  useFocusPerson(focus, interns, handleEditIntern);
 
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -616,9 +620,10 @@ export default function EstagiariosTab({ filterUnit, restrictedUnitIds = [] }) {
   };
 
   const handleApproveRegistration = async (internId) => {
-    const ok = window.confirm("Deseja realmente aprovar e validar o recadastro deste estagiário?");
-    if (!ok) return;
     try {
+      const check = await checkBeforeValidation('estagio', { id: internId });
+      if (check.error) { toast.error(check.error, { duration: 12000 }); return; }
+      if (!window.confirm(`Deseja realmente aprovar e validar o recadastro deste estagiário?${check.warning}`)) return;
       const { error } = await supabase
         .from('interns')
         .update({ registration_status: 'validated' })

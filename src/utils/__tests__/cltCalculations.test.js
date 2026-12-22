@@ -5,7 +5,7 @@ import {
   vacationEntitlementDays, validateVacationFractions, noticeDays,
   experienceDates, interjornadaViolations, movableHolidays, easterDate,
   dailyPayRate, absenceDeduction, payAfterAbsences, computeEmployeeAlerts,
-  autoAbsenceDates, occurrenceCoveredDates,
+  autoAbsenceDates, occurrenceCoveredDates, suggestCycleAnchor,
 } from '../cltCalculations';
 
 describe('autoAbsenceDates — estagiário sem entrada nem saída no dia é falta', () => {
@@ -340,14 +340,79 @@ describe('computeMonth — falta só em dia transcorrido, atraso não desconta',
     id: 'e1', admissionDate: '2026-01-01',
     schedule: { preset: 'custom', days: { 1: { start: '08:00', end: '12:00', breakMinutes: 0 }, 2: { start: '08:00', end: '12:00', breakMinutes: 0 } } },
   };
-  it('conta falta nos dias úteis sem ponto até hoje e ignora futuros', () => {
+  it('conta falta nos dias úteis já encerrados e ignora hoje e os futuros', () => {
     // set/2026: terças e segundas; hoje = 2026-09-08 (terça)
     const r = computeMonth({ employee: emp, monthKey: '2026-09', today: '2026-09-08' });
-    // 7/9 é feriado nacional? não está na lista passada -> 1/9 (ter), 7/9 (seg), 8/9 (ter) = 3
-    expect(r.totals.absencesUnjustified).toBe(3);
+    // 7/9 é feriado nacional? não está na lista passada -> 1/9 (ter) e 7/9 (seg) = 2;
+    // 8/9 é hoje: ainda pode haver batida, então não é falta.
+    expect(r.totals.absencesUnjustified).toBe(2);
   });
   it('sem schedule carregado nada é falta (regressão do campo ausente)', () => {
     const r = computeMonth({ employee: { id: 'e1', schedule: {} }, monthKey: '2026-09', today: '2026-09-30' });
     expect(r.totals.absencesUnjustified).toBe(0);
+  });
+});
+
+describe('saída esquecida', () => {
+  const emp = {
+    id: 'e1', admissionDate: '2026-01-01',
+    schedule: { preset: 'custom', days: { 1: { start: '08:00', end: '12:00', breakMinutes: 0 } } },
+  };
+  const entrada = [{ id: 'r1', employeeId: 'e1', workDate: '2026-09-07', type: 'entrada', timestamp: '2026-09-07T08:00:00-03:00' }];
+  it('dia encerrado com entrada e sem saída fica pendente, não é falta', () => {
+    const r = computeMonth({ employee: emp, records: entrada, monthKey: '2026-09', today: '2026-09-08' });
+    const day = r.days.find((d) => d.date === '2026-09-07');
+    expect(day.pendingExit).toBe(true);
+    expect(day.status).toBe('normal');
+    expect(r.totals.pendingExitDays).toBe(1);
+    expect(r.totals.absencesUnjustified).toBe(0);
+  });
+  it('no dia corrente é jornada em andamento, sem déficit', () => {
+    const r = computeMonth({ employee: emp, records: entrada, monthKey: '2026-09', today: '2026-09-07' });
+    const day = r.days.find((d) => d.date === '2026-09-07');
+    expect(day.pendingExit).toBe(false);
+    expect(day.inProgress).toBe(true);
+    expect(day.deficit).toBe(0);
+  });
+  it('saiu para o intervalo e não voltou também fica pendente', () => {
+    const records = [...entrada, { id: 'r2', employeeId: 'e1', workDate: '2026-09-07', type: 'intervalo_inicio', timestamp: '2026-09-07T10:00:00-03:00' }];
+    const r = computeMonth({ employee: emp, records, monthKey: '2026-09', today: '2026-09-08' });
+    expect(r.totals.pendingExitDays).toBe(1);
+  });
+});
+
+describe('suggestCycleAnchor — escala 12x36 x dias batidos', () => {
+  const marks = (dates) => dates.map((d, i) => ({ id: `m${i}`, employeeId: 'e1', workDate: d, type: 'entrada', timestamp: `${d}T07:00:00-03:00` }));
+  const odd = ['2026-11-01', '2026-11-03', '2026-11-05', '2026-11-07', '2026-11-09', '2026-11-11'];
+  const emp = (schedule) => ({ id: 'e1', admissionDate: '2026-10-01', schedule });
+
+  it('ciclo certo não gera aviso', () => {
+    expect(suggestCycleAnchor({ employee: emp({ preset: '12x36', cycleAnchorDate: '2026-11-01' }), records: marks(odd) })).toBeNull();
+  });
+  it('ciclo invertido sugere um dia batido e zera as faltas', () => {
+    const employee = emp({ preset: '12x36', cycleAnchorDate: '2026-11-02' });
+    const s = suggestCycleAnchor({ employee, records: marks(odd) });
+    expect(s).toMatchObject({ kind: 'ciclo_invertido', suggestedAnchor: '2026-11-01', workedOnRestDays: 6 });
+    const count = (cycleAnchorDate) => computeMonth({
+      employee: emp({ preset: '12x36', cycleAnchorDate }), records: marks(odd), monthKey: '2026-11', today: '2026-11-13',
+    }).totals.absencesUnjustified;
+    expect(count('2026-11-02')).toBe(6);
+    expect(count(s.suggestedAnchor)).toBe(0);
+  });
+  it('uma troca avulsa não derruba a sugestão nem gera aviso', () => {
+    const withSwap = marks([...odd, '2026-11-14']);
+    expect(suggestCycleAnchor({ employee: emp({ preset: '12x36', cycleAnchorDate: '2026-11-01' }), records: withSwap })).toBeNull();
+  });
+  it('12x36 sem dia inicial e pessoa sem escala são avisados', () => {
+    expect(suggestCycleAnchor({ employee: emp({ preset: '12x36', cycleAnchorDate: '' }), records: marks(odd) }))
+      .toMatchObject({ kind: 'sem_dia_inicial', suggestedAnchor: '2026-11-01' });
+    expect(suggestCycleAnchor({ employee: emp({}), records: marks(odd) })).toMatchObject({ kind: 'sem_escala', looks12x36: true });
+  });
+  it('poucos dias batidos: avisa a falta do cadastro, mas não chuta data', () => {
+    expect(suggestCycleAnchor({ employee: emp({ preset: '12x36' }), records: marks(odd.slice(0, 2)) }).suggestedAnchor).toBeNull();
+    expect(suggestCycleAnchor({ employee: emp({ preset: '12x36', cycleAnchorDate: '2026-11-02' }), records: marks(odd.slice(0, 2)) })).toBeNull();
+  });
+  it('escala semanal fica de fora', () => {
+    expect(suggestCycleAnchor({ employee: emp({ preset: '40h', days: { 1: { start: '08:00', end: '17:00' } } }), records: marks(odd) })).toBeNull();
   });
 });
